@@ -170,6 +170,19 @@ test('formatDeepLinkUrl: formats clean URL without session- prefix and with turn
   assert.equal(url2, '/?session=cff15814-325f-488e-88bf-1e166e457f91');
 });
 
+function formatTurnPermalink(sessionId, turnNum, title = null) {
+  const cleanSid = sessionId ? sessionId.replace(/^session-/, '') : '';
+  const label = title || `Turn ${turnNum}`;
+  return turnNum !== null
+    ? `[${label} · Turn ${turnNum}](conversation://${cleanSid}#turn-${turnNum})`
+    : `[${label}](conversation://${cleanSid})`;
+}
+
+test('formatTurnPermalink: produces canonical conversation:// permalink markdown', () => {
+  const link = formatTurnPermalink('session-cff15814-325f-488e-88bf-1e166e457f91', 12, 'Code Audit');
+  assert.equal(link, '[Code Audit · Turn 12](conversation://cff15814-325f-488e-88bf-1e166e457f91#turn-12)');
+});
+
 function readSmoothPreferenceTest(explicitFlag, smoothNavEnabled) {
   if (explicitFlag !== null && explicitFlag !== undefined) {
     return explicitFlag;
