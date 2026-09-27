@@ -145,6 +145,13 @@ test('parseConversationLink: extracts UUID and turn from conversation:// URI', (
   });
 });
 
+function resolveScrollBehavior(opts = {}) {
+  const { prefersReduced = false, hasSmoothPlugin = false, computedScrollBehavior = 'auto' } = opts;
+  if (prefersReduced) return 'auto';
+  const isSmooth = hasSmoothPlugin || computedScrollBehavior === 'smooth';
+  return isSmooth ? 'smooth' : 'auto';
+}
+
 test('formatDeepLinkUrl: formats clean URL without session- prefix and with turn hash', () => {
   const url1 = formatDeepLinkUrl(
     '/',
@@ -161,4 +168,18 @@ test('formatDeepLinkUrl: formats clean URL without session- prefix and with turn
     null
   );
   assert.equal(url2, '/?session=cff15814-325f-488e-88bf-1e166e457f91');
+});
+
+test('resolveScrollBehavior: adaptive smooth vs instant behavior', () => {
+  // 1. Vanilla DSH: no smooth plugin -> auto (instant)
+  assert.equal(resolveScrollBehavior({ hasSmoothPlugin: false, computedScrollBehavior: 'auto' }), 'auto');
+
+  // 2. Smooth stream plugin present -> smooth
+  assert.equal(resolveScrollBehavior({ hasSmoothPlugin: true, computedScrollBehavior: 'auto' }), 'smooth');
+
+  // 3. CSS scroll-behavior: smooth present -> smooth
+  assert.equal(resolveScrollBehavior({ hasSmoothPlugin: false, computedScrollBehavior: 'smooth' }), 'smooth');
+
+  // 4. prefers-reduced-motion overrides smooth to auto
+  assert.equal(resolveScrollBehavior({ prefersReduced: true, hasSmoothPlugin: true, computedScrollBehavior: 'smooth' }), 'auto');
 });
