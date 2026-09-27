@@ -33,6 +33,10 @@ function resolveInternalId(id, byId) {
   if (byId['session-' + id]) return 'session-' + id;
   const stripped = id.replace(/^session-/, '');
   if (byId[stripped]) return stripped;
+  if (stripped.length >= 6) {
+    const match = Object.keys(byId).find(k => k.replace(/^session-/, '').startsWith(stripped));
+    if (match) return match;
+  }
   return null;
 }
 
@@ -125,6 +129,12 @@ test('resolveInternalId: matches both bare UUID and session- prefixed keys', () 
   assert.equal(
     resolveInternalId('session-bare-uuid-1234', byId),
     'bare-uuid-1234'
+  );
+
+  // Searching with 8-character Gritzko Hashlet prefix resolves full session key
+  assert.equal(
+    resolveInternalId('cff15814', byId),
+    'session-cff15814-325f-488e-88bf-1e166e457f91'
   );
 
   // Unknown ID returns null
