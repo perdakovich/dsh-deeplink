@@ -1,0 +1,164 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+// ---- Test Helpers mirroring client.js logic ----
+
+function readTarget(location) {
+  if (!location) return null;
+  const params = new URLSearchParams(location.search || '');
+  const rawSession = params.get('session');
+  const session = rawSession ? rawSession.replace(/^session-/, '') : null;
+  const workspace = params.get('workspace');
+
+  let targetTurn = null;
+  if (location.hash) {
+    const turnMatch = location.hash.match(/turn[-=_]?(\d+)/i) || location.hash.match(/#(\d+)$/);
+    if (turnMatch && turnMatch[1]) {
+      targetTurn = parseInt(turnMatch[1], 10);
+    }
+  }
+
+  if (session !== null && session !== '') return { kind: 'session', id: session, turn: targetTurn };
+  if (workspace !== null && workspace !== '') return { kind: 'workspace', id: workspace, turn: targetTurn };
+  if (location.hash) {
+    const m = location.hash.match(/(?:conversation:\/\/|session=)([a-f0-9\-]+)/i);
+    if (m && m[1]) return { kind: 'session', id: m[1].replace(/^session-/, ''), turn: targetTurn };
+  }
+  return null;
+}
+
+function resolveInternalId(id, byId) {
+  if (!id) return null;
+  if (byId[id]) return id;
+  if (byId['session-' + id]) return 'session-' + id;
+  const stripped = id.replace(/^session-/, '');
+  if (byId[stripped]) return stripped;
+  return null;
+}
+
+function parseConversationLink(href) {
+  if (!href.startsWith('conversation://')) return null;
+  const urlPart = href.replace(/^conversation:\/\//, '').trim();
+  let targetSid = urlPart;
+  let targetTurn = null;
+
+  if (urlPart.includes('#')) {
+    const [sidPart, hashPart] = urlPart.split('#');
+    targetSid = sidPart.replace(/\/.*$/, '').trim();
+    const tm = hashPart.match(/turn[-=_]?(\d+)/i) || hashPart.match(/(\d+)/);
+    if (tm && tm[1]) targetTurn = parseInt(tm[1], 10);
+  } else {
+    targetSid = targetSid.replace(/\/.*$/, '').trim();
+  }
+  return { sessionId: targetSid, turn: targetTurn };
+}
+
+function formatDeepLinkUrl(pathname, search, currentId, turnNum = null) {
+  const params = new URLSearchParams(search || '');
+  params.delete('session');
+  params.delete('workspace');
+  params.delete('new');
+  const cleanId = currentId !== undefined ? currentId.replace(/^session-/, '') : undefined;
+  if (cleanId !== undefined) params.set('session', cleanId);
+  const query = params.toString();
+  let hashPart = '';
+  if (turnNum !== null && turnNum !== undefined) {
+    hashPart = `#turn-${turnNum}`;
+  }
+  return pathname + (query === '' ? '' : `?${query}`) + hashPart;
+}
+
+// ---- Unit Tests ----
+
+test('readTarget: parses ?session=<uuid>#turn-12 correctly', () => {
+  const loc = {
+    search: '?session=cff15814-325f-488e-88bf-1e166e457f91',
+    hash: '#turn-12',
+  };
+  const t = readTarget(loc);
+  assert.deepEqual(t, {
+    kind: 'session',
+    id: 'cff15814-325f-488e-88bf-1e166e457f91',
+    turn: 12,
+  });
+});
+
+test('readTarget: normalizes session- prefix from search', () => {
+  const loc = {
+    search: '?session=session-cff15814-325f-488e-88bf-1e166e457f91',
+    hash: '#turn=5',
+  };
+  const t = readTarget(loc);
+  assert.deepEqual(t, {
+    kind: 'session',
+    id: 'cff15814-325f-488e-88bf-1e166e457f91',
+    turn: 5,
+  });
+});
+
+test('readTarget: parses #conversation://<uuid>#turn-3 hash fallback', () => {
+  const loc = {
+    search: '',
+    hash: '#conversation://ba9e0834-aeeb-4c8a-accf-5f5d859ba939#turn-3',
+  };
+  const t = readTarget(loc);
+  assert.deepEqual(t, {
+    kind: 'session',
+    id: 'ba9e0834-aeeb-4c8a-accf-5f5d859ba939',
+    turn: 3,
+  });
+});
+
+test('resolveInternalId: matches both bare UUID and session- prefixed keys', () => {
+  const byId = {
+    'session-cff15814-325f-488e-88bf-1e166e457f91': { title: 'Test 1' },
+    'bare-uuid-1234': { title: 'Test 2' },
+  };
+
+  // Searching with clean UUID finds prefixed in byId
+  assert.equal(
+    resolveInternalId('cff15814-325f-488e-88bf-1e166e457f91', byId),
+    'session-cff15814-325f-488e-88bf-1e166e457f91'
+  );
+
+  // Searching with prefixed UUID finds bare in byId
+  assert.equal(
+    resolveInternalId('session-bare-uuid-1234', byId),
+    'bare-uuid-1234'
+  );
+
+  // Unknown ID returns null
+  assert.equal(resolveInternalId('unknown-id', byId), null);
+});
+
+test('parseConversationLink: extracts UUID and turn from conversation:// URI', () => {
+  const link1 = parseConversationLink('conversation://497bfd25-86d7-4939-8981-74f36eed7320#turn-42');
+  assert.deepEqual(link1, {
+    sessionId: '497bfd25-86d7-4939-8981-74f36eed7320',
+    turn: 42,
+  });
+
+  const link2 = parseConversationLink('conversation://cff15814-325f-488e-88bf-1e166e457f91');
+  assert.deepEqual(link2, {
+    sessionId: 'cff15814-325f-488e-88bf-1e166e457f91',
+    turn: null,
+  });
+});
+
+test('formatDeepLinkUrl: formats clean URL without session- prefix and with turn hash', () => {
+  const url1 = formatDeepLinkUrl(
+    '/',
+    '?session=session-old-id&foo=bar',
+    'session-cff15814-325f-488e-88bf-1e166e457f91',
+    12
+  );
+  assert.equal(url1, '/?foo=bar&session=cff15814-325f-488e-88bf-1e166e457f91#turn-12');
+
+  const url2 = formatDeepLinkUrl(
+    '/',
+    '',
+    'cff15814-325f-488e-88bf-1e166e457f91',
+    null
+  );
+  assert.equal(url2, '/?session=cff15814-325f-488e-88bf-1e166e457f91');
+});
