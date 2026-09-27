@@ -146,9 +146,9 @@ test('parseConversationLink: extracts UUID and turn from conversation:// URI', (
 });
 
 function resolveScrollBehavior(opts = {}) {
-  const { prefersReduced = false, hasSmoothPlugin = false, computedScrollBehavior = 'auto' } = opts;
+  const { prefersReduced = false, smoothFlag = false, hasSmoothNav = false, computedScrollBehavior = 'auto' } = opts;
   if (prefersReduced) return 'auto';
-  const isSmooth = hasSmoothPlugin || computedScrollBehavior === 'smooth';
+  const isSmooth = smoothFlag || hasSmoothNav || computedScrollBehavior === 'smooth';
   return isSmooth ? 'smooth' : 'auto';
 }
 
@@ -171,15 +171,18 @@ test('formatDeepLinkUrl: formats clean URL without session- prefix and with turn
 });
 
 test('resolveScrollBehavior: adaptive smooth vs instant behavior', () => {
-  // 1. Vanilla DSH: no smooth plugin -> auto (instant)
-  assert.equal(resolveScrollBehavior({ hasSmoothPlugin: false, computedScrollBehavior: 'auto' }), 'auto');
+  // 1. Vanilla DSH: no smooth setting -> auto (instant)
+  assert.equal(resolveScrollBehavior({ smoothFlag: false, hasSmoothNav: false, computedScrollBehavior: 'auto' }), 'auto');
 
-  // 2. Smooth stream plugin present -> smooth
-  assert.equal(resolveScrollBehavior({ hasSmoothPlugin: true, computedScrollBehavior: 'auto' }), 'smooth');
+  // 2. User toggled smoothFlag in settings -> smooth
+  assert.equal(resolveScrollBehavior({ smoothFlag: true, hasSmoothNav: false, computedScrollBehavior: 'auto' }), 'smooth');
 
-  // 3. CSS scroll-behavior: smooth present -> smooth
-  assert.equal(resolveScrollBehavior({ hasSmoothPlugin: false, computedScrollBehavior: 'smooth' }), 'smooth');
+  // 3. dsh-smooth-nav plugin present -> smooth
+  assert.equal(resolveScrollBehavior({ smoothFlag: false, hasSmoothNav: true, computedScrollBehavior: 'auto' }), 'smooth');
 
-  // 4. prefers-reduced-motion overrides smooth to auto
-  assert.equal(resolveScrollBehavior({ prefersReduced: true, hasSmoothPlugin: true, computedScrollBehavior: 'smooth' }), 'auto');
+  // 4. CSS scroll-behavior: smooth present -> smooth
+  assert.equal(resolveScrollBehavior({ smoothFlag: false, hasSmoothNav: false, computedScrollBehavior: 'smooth' }), 'smooth');
+
+  // 5. prefers-reduced-motion overrides smooth to auto
+  assert.equal(resolveScrollBehavior({ prefersReduced: true, smoothFlag: true, hasSmoothNav: true, computedScrollBehavior: 'smooth' }), 'auto');
 });
