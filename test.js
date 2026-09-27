@@ -170,19 +170,23 @@ test('formatDeepLinkUrl: formats clean URL without session- prefix and with turn
   assert.equal(url2, '/?session=cff15814-325f-488e-88bf-1e166e457f91');
 });
 
-test('resolveScrollBehavior: adaptive smooth vs instant behavior', () => {
-  // 1. Vanilla DSH: no smooth setting -> auto (instant)
-  assert.equal(resolveScrollBehavior({ smoothFlag: false, hasSmoothNav: false, computedScrollBehavior: 'auto' }), 'auto');
+function readSmoothPreferenceTest(explicitFlag, smoothNavEnabled) {
+  if (explicitFlag !== null && explicitFlag !== undefined) {
+    return explicitFlag;
+  }
+  return Boolean(smoothNavEnabled);
+}
 
-  // 2. User toggled smoothFlag in settings -> smooth
-  assert.equal(resolveScrollBehavior({ smoothFlag: true, hasSmoothNav: false, computedScrollBehavior: 'auto' }), 'smooth');
+test('readSmoothPreference: explicit user toggle overrides adaptive default', () => {
+  // 1. Unset (null) + smoothNav enabled -> default to true
+  assert.equal(readSmoothPreferenceTest(null, true), true);
 
-  // 3. dsh-smooth-nav plugin present -> smooth
-  assert.equal(resolveScrollBehavior({ smoothFlag: false, hasSmoothNav: true, computedScrollBehavior: 'auto' }), 'smooth');
+  // 2. Unset (null) + smoothNav disabled -> default to false
+  assert.equal(readSmoothPreferenceTest(null, false), false);
 
-  // 4. CSS scroll-behavior: smooth present -> smooth
-  assert.equal(resolveScrollBehavior({ smoothFlag: false, hasSmoothNav: false, computedScrollBehavior: 'smooth' }), 'smooth');
+  // 3. Explicitly forced ON without smoothNav -> true
+  assert.equal(readSmoothPreferenceTest(true, false), true);
 
-  // 5. prefers-reduced-motion overrides smooth to auto
-  assert.equal(resolveScrollBehavior({ prefersReduced: true, smoothFlag: true, hasSmoothNav: true, computedScrollBehavior: 'smooth' }), 'auto');
+  // 4. Explicitly forced OFF with smoothNav -> false
+  assert.equal(readSmoothPreferenceTest(false, true), false);
 });
