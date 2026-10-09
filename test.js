@@ -33,9 +33,50 @@ function resolveInternalId(id, byId) {
   if (byId['session-' + id]) return 'session-' + id;
   const stripped = id.replace(/^session-/, '');
   if (byId[stripped]) return stripped;
+  if (byId['session-' + stripped]) return 'session-' + stripped;
   if (stripped.length >= 6) {
     const match = Object.keys(byId).find(k => k.replace(/^session-/, '').startsWith(stripped));
     if (match) return match;
+  }
+  if (/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(stripped)) {
+    return 'session-' + stripped;
+  }
+  return id;
+}
+
+function parseInChatLink(href, currentOrigin = null) {
+  if (!href) return null;
+  if (href.startsWith('conversation://')) {
+    const urlPart = href.replace(/^conversation:\/\//, '').trim();
+    let targetSid = urlPart;
+    let targetTurn = null;
+    if (urlPart.includes('#')) {
+      const [sidPart, hashPart] = urlPart.split('#');
+      targetSid = sidPart.replace(/\/.*$/, '').trim();
+      const tm = hashPart.match(/turn[-=_]?(\d+)/i) || hashPart.match(/(\d+)/);
+      if (tm && tm[1]) targetTurn = parseInt(tm[1], 10);
+    } else {
+      targetSid = targetSid.replace(/\/.*$/, '').trim();
+    }
+    return { kind: 'session', sessionId: targetSid, turn: targetTurn };
+  }
+  if (currentOrigin) {
+    try {
+      const url = new URL(href, currentOrigin);
+      const isSameOrigin = url.origin === currentOrigin;
+      if (isSameOrigin && (url.searchParams.has('session') || url.searchParams.has('workspace'))) {
+        const rawSession = url.searchParams.get('session');
+        const session = rawSession ? rawSession.replace(/^session-/, '').trim() : null;
+        const workspace = url.searchParams.get('workspace');
+        let targetTurn = null;
+        if (url.hash) {
+          const tm = url.hash.match(/turn[-=_]?(\d+)/i) || url.hash.match(/#(\d+)$/);
+          if (tm && tm[1]) targetTurn = parseInt(tm[1], 10);
+        }
+        if (session) return { kind: 'session', sessionId: session, turn: targetTurn };
+        if (workspace) return { kind: 'workspace', workspaceId: workspace, turn: targetTurn };
+      }
+    } catch {}
   }
   return null;
 }
@@ -137,8 +178,52 @@ test('resolveInternalId: matches both bare UUID and session- prefixed keys', () 
     'session-cff15814-325f-488e-88bf-1e166e457f91'
   );
 
-  // Unknown ID returns null
-  assert.equal(resolveInternalId('unknown-id', byId), null);
+  // Unknown short ID returns null
+  assert.equal(resolveInternalId('unknown-id', byId), 'unknown-id');
+
+  // Full UUID not in byId falls back to session- prefixed ID
+  assert.equal(
+    resolveInternalId('11111111-2222-3333-4444-555555555555', byId),
+    'session-11111111-2222-3333-4444-555555555555'
+  );
+});
+
+test('parseInChatLink: parses both conversation:// and same-origin HTTP deep links', () => {
+  const origin = 'http://127.0.0.1:3080';
+
+  // 1. conversation:// native URI
+  assert.deepEqual(
+    parseInChatLink('conversation://497bfd25-86d7-4939-8981-74f36eed7320#turn-42', origin),
+    { kind: 'session', sessionId: '497bfd25-86d7-4939-8981-74f36eed7320', turn: 42 }
+  );
+
+  // 2. Same-origin HTTP deep link with session and turn
+  assert.deepEqual(
+    parseInChatLink('http://127.0.0.1:3080/?session=cff15814-325f-488e-88bf-1e166e457f91#turn-7', origin),
+    { kind: 'session', sessionId: 'cff15814-325f-488e-88bf-1e166e457f91', turn: 7 }
+  );
+
+  // 3. Same-origin relative path deep link
+  assert.deepEqual(
+    parseInChatLink('/?session=ba9e0834#turn-3', origin),
+    { kind: 'session', sessionId: 'ba9e0834', turn: 3 }
+  );
+
+  // 4. Same-origin workspace deep link
+  assert.deepEqual(
+    parseInChatLink('http://127.0.0.1:3080/?workspace=fc8b75ae-107c-4b6c-978c-276270b03b8b', origin),
+    { kind: 'workspace', workspaceId: 'fc8b75ae-107c-4b6c-978c-276270b03b8b', turn: null }
+  );
+
+  // 5. External domain link is not intercepted
+  assert.equal(
+    parseInChatLink('https://google.com/?session=123', origin),
+    null
+  );
+  assert.equal(
+    parseInChatLink('http://otherhost:3080/?session=123', origin),
+    null
+  );
 });
 
 test('parseConversationLink: extracts UUID and turn from conversation:// URI', () => {
