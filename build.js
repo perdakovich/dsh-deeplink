@@ -14,7 +14,7 @@ import vm from "node:vm";
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const LIB = join(ROOT, "lib");
 const CHECK_ONLY = process.argv.includes("--check");
-const MAX_CLIENT_BYTES = 55_000;
+const MAX_CLIENT_BYTES = 84_000;
 
 function cleanFormattedJs(code, compact = false) {
   const lines = code
@@ -53,7 +53,6 @@ function stripClientModule(relPath) {
     /^(\s*)export\s+(?=(?:async\s+)?function\b|const\b|let\b|var\b|class\b)/gm,
     "$1",
   );
-  // Collapse multi-space gaps left behind where stripTypeScriptTypes erased inline `: Type` annotations
   const collapsedTypeGaps = withoutExports.replace(/([^\s"'])\s{2,}(?=[=,);{])/g, "$1 ");
   return cleanFormattedJs(collapsedTypeGaps, true).trim();
 }
@@ -72,6 +71,7 @@ function buildClientBundle() {
     "src/client/locales.ts",
     "src/client/styles.ts",
     "src/client/settings.ts",
+    "src/client/scroll.ts",
     "src/client/permalink.ts",
     "src/client/index.ts",
   ].map((relPath) => `  // --- ${relPath} ---\n` + indentBlock(stripClientModule(relPath), 2));
@@ -88,11 +88,6 @@ function buildClientBundle() {
     "",
     "    exports.apply = apply;",
     "    exports.inject = inject;",
-    "    exports.readTargetFromLocation = readTargetFromLocation;",
-    "    exports.resolveSessionId = resolveSessionId;",
-    "    exports.parseInChatLink = parseInChatLink;",
-    "    exports.formatDeepLinkUrl = formatDeepLinkUrl;",
-    "    exports.formatTurnPermalink = formatTurnPermalink;",
     "    return module.exports;",
     "  },",
     "});",
@@ -123,7 +118,10 @@ function assertCurrent(outPath, expected) {
   }
 }
 
-const outputs = new Map([[join(LIB, "index.js"), compileHostModule("src/index.ts")]]);
+const outputs = new Map([
+  [join(LIB, "shared/url.js"), compileHostModule("src/shared/url.ts")],
+  [join(LIB, "index.js"), compileHostModule("src/index.ts")],
+]);
 const { bundle: clientCode, bytes: clientBytes } = buildClientBundle();
 outputs.set(join(LIB, "client.js"), clientCode);
 
@@ -132,8 +130,8 @@ if (CHECK_ONLY) {
     assertCurrent(outPath, content);
   }
 } else {
-  mkdirSync(LIB, { recursive: true });
   for (const [outPath, content] of outputs) {
+    mkdirSync(dirname(outPath), { recursive: true });
     writeFileSync(outPath, content, "utf8");
   }
 }

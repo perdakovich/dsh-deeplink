@@ -1,32 +1,71 @@
 export const PACKAGE_NAME = "dsh-deeplink";
 
-export const JUMP_KEY = "dsh-deeplink.jump";
-export const FOLLOW_KEY = "dsh-deeplink.follow";
+export const TRACK_TURN_KEY = "dsh-deeplink.trackTurn";
 export const SMOOTH_KEY = "dsh-deeplink.smooth";
+export const PUBLIC_ORIGIN_KEY = "dsh-deeplink.publicOrigin";
+export const COPY_FORMAT_KEY = "dsh-deeplink.copyFormat";
 export const DSH_CURRENT_SESSION_KEY = "dsh.sessions.current";
 
-export type DeepLinkTarget =
-  | { readonly kind: "session"; readonly id: string; readonly turn: number | null }
-  | { readonly kind: "workspace"; readonly id: string; readonly turn: number | null }
-  | { readonly kind: "turn"; readonly turn: number };
+export type CopyLinkFormat = "http" | "conversation";
 
-export type InChatLinkTarget =
-  | { readonly kind: "session"; readonly sessionId: string; readonly turn: number | null }
-  | { readonly kind: "workspace"; readonly workspaceId: string; readonly turn: number | null }
-  | { readonly kind: "turn"; readonly turn: number };
+export interface FormatCopyUrlOptions {
+  readonly format?: CopyLinkFormat;
+  readonly publicOrigin?: string | null;
+}
+
+export type RouteTarget =
+  | {
+      readonly kind: "session";
+      readonly id: string;
+      readonly turn: number | null;
+      readonly seq: number | null;
+    }
+  | {
+      readonly kind: "workspace";
+      readonly id: string;
+    }
+  | {
+      readonly kind: "turn";
+      readonly turn: number;
+    };
+
+export type LinkOriginScope =
+  | "same-origin"
+  | "loopback"
+  | "cross-origin"
+  | "scheme"
+  | "fragment";
+
+export interface ClassifiedLink {
+  readonly target: RouteTarget;
+  readonly scope: LinkOriginScope;
+}
 
 export interface LocationLike {
+  readonly origin?: string;
+  readonly protocol?: string;
   readonly pathname?: string;
   readonly search?: string;
   readonly hash?: string;
 }
 
-export interface FormatDeepLinkOptions {
+export interface FormatAddressBarOptions {
   readonly pathname: string;
   readonly search: string;
   readonly sessionId: string | null;
   readonly turn?: number | null | undefined;
+  readonly preserveSeq?: number | null | undefined;
   readonly preserveHash?: string | null | undefined;
+}
+
+export interface TurnOutlineEntryLike {
+  readonly turn: number;
+  readonly seq: number;
+}
+
+export interface ResolveSessionOptions {
+  readonly minPrefixLength?: number;
+  readonly requireFullUuid?: boolean;
 }
 
 export function stripSessionPrefix(id: string): string {
@@ -39,101 +78,130 @@ export function isFullUuid(value: string): boolean {
   );
 }
 
-export function parseTurnNumber(raw: string | null | undefined): number | null {
-  if (!raw) return null;
-  const match = raw.match(/turn[-=_]?(\d+)/i) || raw.match(/^#?(\d+)$/);
+export function isHexPrefix(value: string, minLength = 8): boolean {
+  const stripped = stripSessionPrefix(value);
+  return stripped.length >= minLength && /^[a-f0-9]+(?:-[a-f0-9]+)*$/i.test(stripped);
+}
+
+export function isLoopbackHostname(hostname: string | null | undefined): boolean {
+  if (!hostname) return false;
+  const h = hostname.toLowerCase();
+  return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
+}
+
+export function parseStrictTurnHash(hash: string | null | undefined): number | null {
+  if (!hash) return null;
+  const match = hash.trim().match(/^#?turn-(\d+)$/i);
   if (!match || !match[1]) return null;
   const parsed = Number.parseInt(match[1], 10);
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
-export function readTargetFromLocation(loc: LocationLike | null | undefined): DeepLinkTarget | null {
-  if (!loc) return null;
-  const params = new URLSearchParams(loc.search || "");
-  const rawSession = params.get("session");
-  const session = rawSession ? stripSessionPrefix(rawSession) : null;
-  const rawWorkspace = params.get("workspace");
-  const workspace = rawWorkspace ? rawWorkspace.trim() : null;
-  const targetTurn = parseTurnNumber(loc.hash);
+export function parseStrictSeqParam(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
 
-  if (session !== null && session !== "") {
-    return { kind: "session", id: session, turn: targetTurn };
+export function resolveTurnForSeq(
+  turns: ReadonlyArray<TurnOutlineEntryLike> | null | undefined,
+  targetSeq: number,
+  loadCompleted = false,
+): { readonly turn: number | null; readonly loadSeq: number } {
+  if (!turns || turns.length === 0) {
+    return { turn: null, loadSeq: targetSeq };
   }
-  if (workspace !== null && workspace !== "") {
-    return { kind: "workspace", id: workspace, turn: targetTurn };
-  }
-  if (loc.hash) {
-    const embedded = loc.hash.match(/(?:conversation:\/\/|session=)([a-f0-9-]+)/i);
-    if (embedded && embedded[1]) {
-      const embeddedId = stripSessionPrefix(embedded[1]);
-      if (embeddedId) {
-        return { kind: "session", id: embeddedId, turn: targetTurn };
-      }
+  if (typeof turns[0]?.seq === "number" && targetSeq < turns[0].seq) {
+    if (!loadCompleted) {
+      return { turn: null, loadSeq: targetSeq };
     }
-    const explicitTurnOnly = loc.hash.match(/^#turn[-=_]?(\d+)$/i);
-    if (explicitTurnOnly && explicitTurnOnly[1]) {
-      const turn = Number.parseInt(explicitTurnOnly[1], 10);
-      if (Number.isSafeInteger(turn) && turn >= 0) {
-        return { kind: "turn", turn };
-      }
+    return { turn: turns[0].turn, loadSeq: turns[0].seq };
+  }
+  let matched: TurnOutlineEntryLike | null = null;
+  for (const entry of turns) {
+    if (typeof entry?.seq === "number" && entry.seq <= targetSeq) {
+      matched = entry;
+    } else if (typeof entry?.seq === "number" && entry.seq > targetSeq) {
+      break;
     }
   }
-  return null;
+  if (matched) {
+    return { turn: matched.turn, loadSeq: matched.seq };
+  }
+  return { turn: null, loadSeq: targetSeq };
 }
 
 export function resolveSessionId(
   rawId: string | null | undefined,
   byId: Record<string, unknown> | null | undefined,
+  options: ResolveSessionOptions = {},
 ): string | null {
   if (!rawId || !byId || typeof byId !== "object") return null;
   const trimmed = rawId.trim();
   if (!trimmed) return null;
 
-  if (Object.prototype.hasOwnProperty.call(byId, trimmed)) return trimmed;
-  const prefixedRaw = "session-" + trimmed;
-  if (Object.prototype.hasOwnProperty.call(byId, prefixedRaw)) return prefixedRaw;
-
   const stripped = stripSessionPrefix(trimmed);
   if (!stripped) return null;
-  if (Object.prototype.hasOwnProperty.call(byId, stripped)) return stripped;
-  const prefixedStripped = "session-" + stripped;
-  if (Object.prototype.hasOwnProperty.call(byId, prefixedStripped)) return prefixedStripped;
 
-  // Case-insensitive exact or >=6-char hex Gritzko hashlet prefix resolution
-  if (stripped.length >= 6 && /^[a-f0-9-]+$/i.test(stripped)) {
-    const lower = stripped.toLowerCase();
-    const keys = Object.keys(byId);
-    const exactCi = keys.find((k) => stripSessionPrefix(k).toLowerCase() === lower);
-    if (exactCi) return exactCi;
-    const prefixMatches = keys.filter((k) => stripSessionPrefix(k).toLowerCase().startsWith(lower));
-    if (prefixMatches.length > 0) return prefixMatches[0];
+  if (options.requireFullUuid && !isFullUuid(stripped)) {
+    return null;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(byId, trimmed)) return trimmed;
+  if (Object.prototype.hasOwnProperty.call(byId, "session-" + stripped)) {
+    return "session-" + stripped;
+  }
+  if (Object.prototype.hasOwnProperty.call(byId, stripped)) return stripped;
+
+  const lower = stripped.toLowerCase();
+  const keys = Object.keys(byId);
+  const exactCi = keys.find((k) => stripSessionPrefix(k).toLowerCase() === lower);
+  if (exactCi) return exactCi;
+
+  if (options.requireFullUuid) return null;
+
+  const minLen = options.minPrefixLength ?? 8;
+  if (isHexPrefix(stripped, minLen)) {
+    const matches = keys.filter((k) => stripSessionPrefix(k).toLowerCase().startsWith(lower));
+    if (matches.length === 1) return matches[0];
   }
 
   return null;
 }
 
-export function parseInChatLink(
-  href: string | null | undefined,
-  currentOrigin: string | null = null,
-  currentPathname = "/",
-): InChatLinkTarget | null {
-  if (!href) return null;
-  const trimmed = href.trim();
-  if (!trimmed) return null;
+export function readLocationTarget(loc: LocationLike | null | undefined): RouteTarget | null {
+  if (!loc) return null;
+  const params = new URLSearchParams(loc.search || "");
+  const rawSession = params.get("session");
+  const session = rawSession ? stripSessionPrefix(rawSession) : "";
+  const rawWorkspace = params.get("workspace");
+  const workspace = rawWorkspace ? rawWorkspace.trim() : "";
+  const turn = parseStrictTurnHash(loc.hash);
+  const seq = turn === null ? parseStrictSeqParam(params.get("seq")) : null;
 
+  if (session !== "") {
+    return { kind: "session", id: session, turn, seq };
+  }
+  if (workspace !== "") {
+    return { kind: "workspace", id: workspace };
+  }
+  if (turn !== null) {
+    return { kind: "turn", turn };
+  }
+  return null;
+}
+
+// String-parsed read-only aliases for conversation:// and dsh://open (immune to WebView non-special URL bugs)
+function parseReadOnlySchemeAlias(trimmed: string): RouteTarget | null {
   if (/^conversation:\/\//i.test(trimmed)) {
     const rest = trimmed.replace(/^conversation:\/\//i, "").trim();
-    let sidPart = rest;
-    let hashPart = "";
-    const hashIdx = rest.indexOf("#");
-    if (hashIdx >= 0) {
-      sidPart = rest.slice(0, hashIdx);
-      hashPart = rest.slice(hashIdx + 1);
-    }
-    const cleanSid = stripSessionPrefix(sidPart.replace(/\/.*$/, ""));
-    const turn = parseTurnNumber(hashPart);
+    const [pathPart, hashPart = ""] = rest.split("#", 2);
+    const cleanSid = stripSessionPrefix(pathPart.replace(/\/.*$/, ""));
+    const turn = parseStrictTurnHash(hashPart);
     if (cleanSid) {
-      return { kind: "session", sessionId: cleanSid, turn };
+      return { kind: "session", id: cleanSid, turn, seq: null };
     }
     if (turn !== null) {
       return { kind: "turn", turn };
@@ -141,45 +209,109 @@ export function parseInChatLink(
     return null;
   }
 
-  const samePageTurn = trimmed.match(/^#turn[-=_]?(\d+)$/i);
-  if (samePageTurn && samePageTurn[1]) {
-    const turn = Number.parseInt(samePageTurn[1], 10);
-    if (Number.isSafeInteger(turn) && turn >= 0) {
-      return { kind: "turn", turn };
-    }
-  }
-
-  if (currentOrigin) {
-    try {
-      const url = new URL(trimmed, currentOrigin);
-      const normPath = currentPathname || "/";
-      if (url.origin === currentOrigin && (url.pathname === "/" || url.pathname === normPath)) {
-        const rawSession = url.searchParams.get("session");
-        const session = rawSession ? stripSessionPrefix(rawSession) : "";
-        const rawWorkspace = url.searchParams.get("workspace");
-        const workspace = rawWorkspace ? rawWorkspace.trim() : "";
-        const turn = parseTurnNumber(url.hash);
-        if (session) return { kind: "session", sessionId: session, turn };
-        if (workspace) return { kind: "workspace", workspaceId: workspace, turn };
-      }
-    } catch {
-      // external or non-URL href
-    }
+  if (/^dsh:\/\/open(?=[/?#]|$)/i.test(trimmed)) {
+    const rest = trimmed.replace(/^dsh:\/\/open\/?/i, "").trim();
+    const [beforeHash, hashPart = ""] = rest.split("#", 2);
+    const queryStr = beforeHash.startsWith("?") ? beforeHash.slice(1) : "";
+    const params = new URLSearchParams(queryStr);
+    const rawSession = params.get("session");
+    const cleanSid = rawSession ? stripSessionPrefix(rawSession) : "";
+    if (!cleanSid) return null;
+    const turn = parseStrictTurnHash(hashPart);
+    const seq = turn === null ? parseStrictSeqParam(params.get("seq")) : null;
+    return { kind: "session", id: cleanSid, turn, seq };
   }
 
   return null;
 }
 
-export function formatDeepLinkUrl(options: FormatDeepLinkOptions): string {
-  const { pathname, search, sessionId, turn, preserveHash } = options;
+export function classifyHref(
+  href: string | null | undefined,
+  currentOrigin: string | null = null,
+  currentPathname = "/",
+): ClassifiedLink | null {
+  if (!href) return null;
+  const trimmed = href.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith("#")) {
+    const turn = parseStrictTurnHash(trimmed);
+    return turn !== null ? { target: { kind: "turn", turn }, scope: "fragment" } : null;
+  }
+
+  const schemeTarget = parseReadOnlySchemeAlias(trimmed);
+  if (schemeTarget) {
+    return { target: schemeTarget, scope: "scheme" };
+  }
+
+  const base =
+    currentOrigin && /^https?:\/\//i.test(currentOrigin)
+      ? currentOrigin
+      : "http://127.0.0.1:3080";
+  try {
+    const url = new URL(trimmed, base);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+
+    const trimPath = (p: string) => (p === "/" ? "/" : p.replace(/\/+$/, "") || "/");
+    const normPath = trimPath(currentPathname || "/");
+    const urlPath = trimPath(url.pathname || "/");
+    if (urlPath !== "/" && urlPath !== normPath) return null;
+
+    const isSameOrigin = Boolean(currentOrigin && url.origin === currentOrigin);
+    const scope: LinkOriginScope = isSameOrigin
+      ? "same-origin"
+      : isLoopbackHostname(url.hostname)
+        ? "loopback"
+        : "cross-origin";
+
+    const rawSession = url.searchParams.get("session");
+    const session = rawSession ? stripSessionPrefix(rawSession) : "";
+    const rawWorkspace = url.searchParams.get("workspace");
+    const workspace = rawWorkspace ? rawWorkspace.trim() : "";
+    const turn = parseStrictTurnHash(url.hash);
+    const seq = turn === null ? parseStrictSeqParam(url.searchParams.get("seq")) : null;
+
+    if (session !== "") {
+      return {
+        target: { kind: "session", id: session, turn, seq },
+        scope,
+      };
+    }
+    if (workspace !== "" && (scope === "same-origin" || scope === "loopback")) {
+      return {
+        target: { kind: "workspace", id: workspace },
+        scope,
+      };
+    }
+  } catch {
+    // invalid or non-HTTP URL
+  }
+
+  return null;
+}
+
+export function formatAddressBarUrl(options: FormatAddressBarOptions): string {
+  const { pathname, search, sessionId, turn, preserveSeq, preserveHash } = options;
   const params = new URLSearchParams(search || "");
   params.delete("session");
   params.delete("workspace");
+  params.delete("seq");
   params.delete("new");
+  params.delete("prompt");
+  params.delete("turn");
 
   const cleanId = sessionId ? stripSessionPrefix(sessionId) : "";
   if (cleanId) {
     params.set("session", cleanId);
+    if (
+      (turn === null || turn === undefined) &&
+      preserveSeq !== null &&
+      preserveSeq !== undefined &&
+      Number.isSafeInteger(preserveSeq) &&
+      preserveSeq >= 0
+    ) {
+      params.set("seq", String(preserveSeq));
+    }
   }
   const query = params.toString();
 
@@ -187,37 +319,87 @@ export function formatDeepLinkUrl(options: FormatDeepLinkOptions): string {
   if (cleanId) {
     if (turn !== null && turn !== undefined && Number.isSafeInteger(turn) && turn >= 0) {
       hashPart = `#turn-${turn}`;
-    } else if (preserveHash && /^#turn[-=_]?\d+$/i.test(preserveHash)) {
+    } else if (preserveHash && /^#turn-\d+$/i.test(preserveHash)) {
       hashPart = preserveHash;
     }
   }
 
-  return pathname + (query === "" ? "" : `?${query}`) + hashPart;
+  return (pathname || "/") + (query === "" ? "" : `?${query}`) + hashPart;
 }
 
-export function sanitizePermalinkLabel(raw: string | null | undefined): string {
-  if (!raw) return "";
-  return raw
-    .replace(/[\r\n\t]+/g, " ")
-    .replace(/\[/g, "(")
-    .replace(/\]/g, ")")
-    .replace(/\s{2,}/g, " ")
-    .trim();
-}
+export function normalizePublicOrigin(
+  raw: string | null | undefined,
+  defaultProtocol = "http:",
+): string | null {
+  if (raw === null || raw === undefined) return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (/\s/.test(trimmed) || trimmed.startsWith("/")) return null;
+  if (/^(?:javascript|data|vbscript|mailto|blob|file|about):/i.test(trimmed)) return null;
 
-export function formatTurnPermalink(
-  sessionId: string,
-  turnNum: number | null,
-  rawTitle: string | null = null,
-): string {
-  const cleanSid = sessionId ? stripSessionPrefix(sessionId) : "";
-  const hashlet = cleanSid.length >= 8 ? cleanSid.slice(0, 8) : cleanSid;
-  const safeTitle = sanitizePermalinkLabel(rawTitle);
-
-  if (turnNum !== null && Number.isSafeInteger(turnNum) && turnNum >= 0) {
-    const label = safeTitle ? `${safeTitle} · Turn ${turnNum}` : `Turn ${turnNum}`;
-    return `[${label}](conversation://${hashlet}#turn-${turnNum})`;
+  let candidate = trimmed;
+  if (/^https?:\/\//i.test(candidate)) {
+    // already http(s)://
+  } else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(candidate)) {
+    return null;
+  } else if (/^[a-z][a-z0-9+.-]*:(?!\d+(?:[/?#]|$))/i.test(candidate)) {
+    return null;
+  } else {
+    const proto = defaultProtocol === "https:" ? "https://" : "http://";
+    candidate = proto + candidate;
   }
-  const fallbackLabel = safeTitle || "Conversation";
-  return `[${fallbackLabel}](conversation://${hashlet})`;
+
+  try {
+    const url = new URL(candidate);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    if (!url.hostname || url.username || url.password) return null;
+    const validHost =
+      url.hostname === "localhost" ||
+      /^\[[a-f0-9:]+\]$/i.test(url.hostname) ||
+      /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/i.test(
+        url.hostname,
+      );
+    if (!validHost) return null;
+    const cleanPath = url.pathname === "/" ? "" : url.pathname.replace(/\/+$/, "");
+    return url.origin + cleanPath;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveEffectiveCopyFormat(
+  preferred: CopyLinkFormat,
+  shiftKey = false,
+): CopyLinkFormat {
+  const norm: CopyLinkFormat = preferred === "conversation" ? "conversation" : "http";
+  if (!shiftKey) return norm;
+  return norm === "conversation" ? "http" : "conversation";
+}
+
+export function formatCopyUrl(
+  loc: LocationLike | null | undefined,
+  sessionId: string,
+  turnNum: number | null = null,
+  options: FormatCopyUrlOptions = {},
+): string {
+  const cleanSid = stripSessionPrefix(sessionId || "");
+  const hashSuffix =
+    turnNum !== null && Number.isSafeInteger(turnNum) && turnNum >= 0 ? `#turn-${turnNum}` : "";
+
+  if (options.format === "conversation") {
+    return `conversation://${cleanSid}${hashSuffix}`;
+  }
+
+  const customOrigin = normalizePublicOrigin(options.publicOrigin, loc?.protocol || "http:");
+  if (customOrigin) {
+    return `${customOrigin}/?session=${cleanSid}${hashSuffix}`;
+  }
+
+  if (loc?.origin && /^https?:\/\//i.test(loc.origin)) {
+    const base = loc.origin.replace(/\/+$/, "");
+    const rawPath = loc.pathname || "/";
+    const cleanPath = rawPath === "/" ? "/" : `${rawPath.replace(/\/+$/, "")}/`;
+    return `${base}${cleanPath}?session=${cleanSid}${hashSuffix}`;
+  }
+  return `dsh://open?session=${cleanSid}${hashSuffix}`;
 }
