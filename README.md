@@ -1,30 +1,29 @@
 # dsh-deeplink
 
-url routing, `#turn-N` anchors, and `conversation://` permalinks for DeepSeek Harness
+url routing, `#turn-N` / `&seq=N` anchors, and turn permalinks for DeepSeek Harness
 
-bookmark any chat, link directly to a turn, jump across sessions in-place
+bookmark any chat, link straight to a turn or search hit, jump across sessions in-place
 
 ## features
 
-* **deep links:** open any conversation or workspace directly via `?session=<id>` or `?workspace=<id>`
-* **turn anchors:** jump straight to `#turn-<n>` — pages older history via `session.loadThrough` and glides once virtualized rows settle
-* **live address bar:** tracks your active session and reading position (`#turn-<n>`) as you scroll, clearing cleanly on new session
-* **in-place `conversation://` routing:** intercepts `conversation://<id>#turn-<n>` and same-origin links without spawning duplicate tabs
-* **hashlet prefixes:** resolves 8-char session prefixes (`conversation://cff15814#turn-3`) alongside full uuids
-* **one-click permalinks:** adds a link button on assistant replies to copy `[Title · Turn N](conversation://<hashlet>#turn-<N>)`
-* **auto-unarchive:** restores archived sessions automatically when opened from a deep link
-* **browser history:** back / forward jumps cleanly across visited sessions and turns
-* **model-aware:** injects a lightweight system-prompt hint so the agent can cite other sessions and turns with clickable links
-* **dsh-native & multilingual:** blends with dark/light `--dsw-*` tokens // `en // zh // ja // ru` auto-detected
+* **canonical web urls, zero core patches:** emits clean `<origin>/?session=<uuid>#turn-<n>` links that pass stock dsh markdown sanitization, work in browsers and notes, and route **in-place** inside dsh without spawning duplicate tabs
+* **catalog-verified cross-origin routing:** verifies cross-origin / changed-port / tailscale / lan links against live `sessions.list` before intercepting — never hijacks local dev servers (`localhost:3000/?session=debug`), and rebases `Cmd/Ctrl+click` & middle-click to your active origin
+* **turn & event anchors:** jumps to `#turn-<n>` or `&seq=<n>` (from `session_search` / `session_event_search`), paging history via `session.loadThrough` and resolving event `seq` through `turnOutline`
+* **tail-clean address bar:** keeps `?session=<uuid>` synced, tracks `#turn-<n>` while reading up-thread, and clears `#turn-<n>` automatically at the live bottom so bookmarks and `Cmd+R` stay clean
+* **one-click turn link (`click` / `shift+click`):** copies a plain full-uuid `http(s)` url or `conversation://<uuid>#turn-<n>` (`shift+click` copies the alternate format; `dsh://open` fallback on desktop electron, `<textarea>` fallback on plain-http lan)
+* **browser history & auto-unarchive:** restores archived sessions on jump, preserves `New Chat` and prior `scrollTop` across back / forward
+* **minimal host prompt (~38 tokens):** teaches one stock-safe link format for `session_search` / `session_trace` citations (configurable via `prompt` and `baseUrl` in `cordis.patch.yml`)
+* **dsh-native & multilingual:** `--dsw-*` theme tokens // `en // zh // ja // ru` auto-detected
 
 ## links
 
 | format | behavior |
 |---|---|
-| `?session=<id>` | open conversation (full uuid or `>=6`-char hex prefix) |
-| `?session=<id>#turn-<n>` | open conversation and scroll to turn `n` |
+| `?session=<uuid>` | open conversation (full uuid or unambiguous `>=8`-char hex prefix) |
+| `?session=<uuid>#turn-<n>` | open conversation and jump to turn `n` |
+| `?session=<uuid>&seq=<n>` | page through event `seq`, resolve its turn, and canonicalize to `#turn-<n>` |
 | `?workspace=<id>` | open workspace's reusable blank or latest session |
-| `conversation://<id>#turn-<n>` | switch conversation and jump to turn `n` in-place |
+| `conversation://<id>` · `dsh://open?session=<id>` | accepted in-app & optional copy format (stock dsh markdown `sanitizeUrl` strips `conversation://`) |
 
 ## install
 
@@ -36,11 +35,22 @@ restart `dsh web` and refresh the page.
 
 ## settings
 
-open **plugins → dsh-deeplink** to toggle independently (stored per browser in `localStorage`):
+open **plugins → dsh-deeplink** to configure browser preferences (`localStorage`):
 
-* **jump** (`dsh-deeplink.jump`) // handle `?session=`, `?workspace=`, and `#turn-N` on load (default: on)
-* **follow** (`dsh-deeplink.follow`) // sync address bar with active session and visible turn (default: on)
-* **smooth** (`dsh-deeplink.smooth`) // smooth glide vs instant jump on turn navigation (default: on, honors `prefers-reduced-motion`)
+* **base url** (`dsh-deeplink.publicOrigin`) // fixed host (e.g. `https://dsh.lan`) for copied `http(s)` links so tabs opened via `127.0.0.1` or lan ips emit one consistent origin (default: blank = current tab)
+* **link format** (`dsh-deeplink.copyFormat`) // choose `http` url or `conversation://` on click (`shift+click` flips; default: `http`)
+* **track turn in url** (`dsh-deeplink.trackTurn`) // show `#turn-N` when scrolled up, clearing at the live bottom (`?session=` always stays synced; default: on)
+* **smooth scroll** (`dsh-deeplink.smooth`) // animate nearby same-session jumps; cross-session and `loadThrough` jumps stay instant (default: on, honors `prefers-reduced-motion` and `dsh-smooth-nav`)
+
+optional host config in `cordis.patch.yml`:
+
+```yaml
+- id: dsh-deeplink
+  name: dsh-deeplink
+  config:
+    prompt: true # set false to omit the system-prompt hint
+    # baseUrl: https://dsh.example.ts.net
+```
 
 ## license
 

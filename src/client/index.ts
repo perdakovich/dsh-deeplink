@@ -1,56 +1,61 @@
 import {
   DSH_CURRENT_SESSION_KEY,
-  FOLLOW_KEY,
-  JUMP_KEY,
   PACKAGE_NAME,
-  formatDeepLinkUrl,
+  classifyHref,
+  formatAddressBarUrl,
   isFullUuid,
-  parseInChatLink,
-  readTargetFromLocation,
+  readLocationTarget,
   resolveSessionId,
   stripSessionPrefix,
+  type ClassifiedLink,
 } from "../shared/url.ts";
 import { createTurnPermalinkAction } from "./permalink.ts";
-import { createDeeplinkSettings, readFlag, readSmoothPreference } from "./settings.ts";
+import { createScrollController } from "./scroll.ts";
+import { createDeeplinkSettings, readTrackTurnPreference } from "./settings.ts";
 import { mountDeeplinkStyles } from "./styles.ts";
 
 declare const require: (id: string) => any;
 
 const React = require("react");
+const Primitives = require("@deepseek-ai/dsh-client-ui-primitives");
 
 export const inject = ["slots", "sessions", "workspaces", "uiWorkspace"];
 
 function readCurrentLocationTarget() {
   if (typeof location === "undefined") return null;
-  return readTargetFromLocation(location);
+  return readLocationTarget(location);
 }
 
-// Pre-seed DSH's last-session storage before uiWorkspace.restoreSelection reads it,
-// but ONLY for full UUIDs — and keep the previous value so an invalid target can roll back cleanly.
+// Compare-and-swap localStorage pre-seed for flash-free cold boot on full-UUID ?session= links
 let previousStoredSessionRaw: string | null = null;
-let didPreseedStorage = false;
+let preseededValue: string | null = null;
 
 try {
   const earlyTarget = readCurrentLocationTarget();
-  if (earlyTarget && earlyTarget.kind === "session" && isFullUuid(earlyTarget.id) && readFlag(JUMP_KEY, true)) {
+  if (earlyTarget && earlyTarget.kind === "session" && isFullUuid(earlyTarget.id)) {
     previousStoredSessionRaw = localStorage.getItem(DSH_CURRENT_SESSION_KEY);
-    const stripped = stripSessionPrefix(earlyTarget.id);
-    localStorage.setItem(DSH_CURRENT_SESSION_KEY, JSON.stringify({ sessionId: "session-" + stripped }));
-    didPreseedStorage = true;
+    const nextValue = JSON.stringify({ sessionId: "session-" + stripSessionPrefix(earlyTarget.id) });
+    localStorage.setItem(DSH_CURRENT_SESSION_KEY, nextValue);
+    preseededValue = nextValue;
   }
 } catch {
   // storage unavailable
 }
 
 function rollbackPreseededStorage(): string | null {
-  if (!didPreseedStorage) return null;
-  didPreseedStorage = false;
+  if (preseededValue === null) return null;
+  const expected = preseededValue;
+  preseededValue = null;
   try {
-    if (previousStoredSessionRaw === null) {
-      localStorage.removeItem(DSH_CURRENT_SESSION_KEY);
-      return null;
+    // Compare-and-swap: never clobber a session written concurrently by another tab
+    if (localStorage.getItem(DSH_CURRENT_SESSION_KEY) === expected) {
+      if (previousStoredSessionRaw === null) {
+        localStorage.removeItem(DSH_CURRENT_SESSION_KEY);
+      } else {
+        localStorage.setItem(DSH_CURRENT_SESSION_KEY, previousStoredSessionRaw);
+      }
     }
-    localStorage.setItem(DSH_CURRENT_SESSION_KEY, previousStoredSessionRaw);
+    if (previousStoredSessionRaw === null) return null;
     const parsed = JSON.parse(previousStoredSessionRaw);
     return typeof parsed?.sessionId === "string" ? parsed.sessionId : null;
   } catch {
@@ -64,18 +69,23 @@ export function apply(ctx: any): void {
   const uiWorkspace = ctx.get("uiWorkspace");
   if (sessions === undefined || workspaces === undefined) return;
 
-  const jumpEnabled = readFlag(JUMP_KEY, true);
-  const target = jumpEnabled ? readCurrentLocationTarget() : null;
+  const bootTarget = readCurrentLocationTarget();
 
   const getById = (): Record<string, any> => sessions?.list?.getSnapshot?.()?.byId || {};
 
-  // Canonical DSH 0.2.x active session read via public ISessions mainView retention,
-  // with semantic DOM attributes as secondary fallback. Zero MutationObserver needed.
+  const isProvisionalBlank = (sid: string): boolean => {
+    const clean = stripSessionPrefix(sid);
+    const byId = getById();
+    const entry = byId[sid] || byId["session-" + clean] || byId[clean];
+    return entry?.blank === true;
+  };
+
   const getActiveSessionId = (): string | null => {
     try {
       const byId = getById();
       for (const [key, entry] of Object.entries(byId)) {
         if ((entry?.retainedBy?.mainView ?? 0) > 0) {
+          if (entry?.blank === true) return null;
           return stripSessionPrefix(String(entry?.id || key));
         }
       }
@@ -85,35 +95,26 @@ export function apply(ctx: any): void {
     if (typeof document !== "undefined") {
       const conv = document.querySelector?.("[data-conversation-session]");
       const sid = conv?.getAttribute?.("data-conversation-session");
-      if (sid) return stripSessionPrefix(sid);
+      if (sid && !isProvisionalBlank(sid)) return stripSessionPrefix(sid);
       const right = document.querySelector?.("[data-sidebar-right-session]");
       const sidRight = right?.getAttribute?.("data-sidebar-right-session");
-      if (sidRight) return stripSessionPrefix(sidRight);
+      if (sidRight && !isProvisionalBlank(sidRight)) return stripSessionPrefix(sidRight);
     }
     return null;
   };
 
-  const openSession = (id: string): void => {
+  const openSession = async (id: string): Promise<void> => {
     if (!id) return;
     const canonicalId = resolveSessionId(id, getById()) || id;
     const wsSnap = workspaces?.list?.getSnapshot?.();
     const isArchived = Boolean(wsSnap?.archivedSessionIds?.includes?.(canonicalId));
 
     if (isArchived && uiWorkspace && typeof uiWorkspace.unarchiveSession === "function") {
-      uiWorkspace
-        .unarchiveSession(canonicalId)
-        .then(() => {
-          if (typeof uiWorkspace.openSession === "function") {
-            uiWorkspace.openSession(canonicalId);
-          }
-        })
-        .catch((err: unknown) => {
-          console.warn("[dsh-deeplink] unarchive before open failed:", err);
-          if (typeof uiWorkspace.openSession === "function") {
-            uiWorkspace.openSession(canonicalId);
-          }
-        });
-      return;
+      try {
+        await uiWorkspace.unarchiveSession(canonicalId);
+      } catch (err) {
+        console.warn("[dsh-deeplink] unarchive before open failed:", err);
+      }
     }
 
     if (uiWorkspace && typeof uiWorkspace.openSession === "function") {
@@ -133,13 +134,16 @@ export function apply(ctx: any): void {
     }
   };
 
-  const openWorkspace = (workspaceId: string) => {
-    if (!workspaceId) return undefined;
+  const openWorkspace = async (workspaceId: string): Promise<void> => {
+    if (!workspaceId) return;
     if (uiWorkspace && typeof uiWorkspace.openWorkspace === "function") {
-      return uiWorkspace.openWorkspace(workspaceId).catch((err: unknown) => {
+      try {
+        await uiWorkspace.openWorkspace(workspaceId);
+      } catch (err) {
         console.warn("[dsh-deeplink] uiWorkspace.openWorkspace failed:", err);
-        syncUrl(getActiveSessionId());
-      });
+      }
+      syncUrl(getActiveSessionId());
+      return;
     }
     const connector =
       uiWorkspace && typeof uiWorkspace.connectWorkspace === "function"
@@ -148,314 +152,116 @@ export function apply(ctx: any): void {
           ? workspaces
           : null;
     if (connector) {
-      return connector
-        .connectWorkspace(workspaceId)
-        .then((sessionId: string) => {
-          openSession(sessionId);
-          syncUrl(sessionId);
-        })
-        .catch((err: unknown) => {
-          console.warn("[dsh-deeplink] connectWorkspace failed:", err);
-          syncUrl(getActiveSessionId());
-        });
+      try {
+        const sessionId: string = await connector.connectWorkspace(workspaceId);
+        await openSession(sessionId);
+        syncUrl(getActiveSessionId());
+      } catch (err) {
+        console.warn("[dsh-deeplink] connectWorkspace failed:", err);
+        syncUrl(getActiveSessionId());
+      }
     }
-    return undefined;
   };
 
-  // ---- Scoped scroll timers & generation guard ----
-  let autoScrolling = false;
-  let scrollGeneration = 0;
-  let activeScrollTimer: ReturnType<typeof setInterval> | ReturnType<typeof setTimeout> | null = null;
-  let autoScrollResetTimer: ReturnType<typeof setTimeout> | null = null;
-
-  const clearScrollTimers = () => {
-    scrollGeneration += 1;
-    if (activeScrollTimer !== null) {
-      clearInterval(activeScrollTimer as ReturnType<typeof setInterval>);
-      clearTimeout(activeScrollTimer as ReturnType<typeof setTimeout>);
-      activeScrollTimer = null;
-    }
-    if (autoScrollResetTimer !== null) {
-      clearTimeout(autoScrollResetTimer);
-      autoScrollResetTimer = null;
-    }
-    autoScrolling = false;
-  };
-
-  const findScroller = (targetEl?: Element | null): any => {
-    if (targetEl && typeof targetEl.closest === "function") {
-      const matched =
-        targetEl.closest(".EvIC1a_scroll") ||
-        targetEl.closest('[data-composer-fix="scroller"]') ||
-        targetEl.closest("[data-conversation-scroll]");
-      if (matched) return matched;
-
-      if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
-        let cursor = targetEl.parentElement;
-        while (cursor && cursor !== document.body && cursor !== document.documentElement) {
-          try {
-            const overflowY = window.getComputedStyle(cursor).overflowY;
-            if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") {
-              return cursor;
-            }
-          } catch {
-            // ignore style probe errors
-          }
-          cursor = cursor.parentElement;
-        }
-      }
-    }
-    if (typeof document !== "undefined") {
-      return (
-        document.querySelector?.(".EvIC1a_scroll") ||
-        document.querySelector?.('[data-composer-fix="scroller"]') ||
-        document.querySelector?.("[data-conversation-scroll]") ||
-        document.documentElement
-      );
-    }
-    return null;
-  };
-
-  const resolveBindingForSession = (cleanSid: string) => {
-    if (!cleanSid || typeof sessions.binding !== "function") return undefined;
-    return (
-      sessions.binding("session-" + cleanSid) ||
-      sessions.binding(cleanSid) ||
-      undefined
-    );
-  };
-
-  const requestLoadThroughForTurn = (cleanSid: string, turnNum: number): Promise<void> | undefined => {
-    if (!cleanSid) return undefined;
-    try {
-      const binding = resolveBindingForSession(cleanSid);
-      const session = binding?.session;
-      if (session && typeof session.loadThrough === "function") {
-        const outlineFace = session.projections?.faceOf?.("turnOutline");
-        const outline = outlineFace?.getSnapshot?.();
-        const turnsList = outline?.turns || (Array.isArray(outline) ? outline : null);
-        const targetEntry = turnsList?.find?.((entry: any) => entry.turn === turnNum);
-        if (targetEntry?.seq !== undefined) {
-          return session.loadThrough(targetEntry.seq);
-        }
-      }
-    } catch (err) {
-      console.warn("[dsh-deeplink] loadThrough failed for turn:", turnNum, err);
-    }
-    return undefined;
-  };
-
-  const isDomShowingSession = (expectedCleanSid: string): boolean => {
-    if (!expectedCleanSid || typeof document === "undefined") return true;
-    const conv = document.querySelector?.("[data-conversation-session]");
-    const domSid = conv?.getAttribute?.("data-conversation-session");
-    if (domSid && stripSessionPrefix(domSid) !== expectedCleanSid) {
-      return false;
-    }
-    return true;
-  };
-
-  async function scrollToTurn(
-    turnNum: number,
-    explicitSid: string | null = null,
-    switchingSession = false,
-  ): Promise<void> {
-    if (typeof document === "undefined" || turnNum === null || turnNum === undefined || turnNum < 0) {
-      return;
-    }
-
-    clearScrollTimers();
-    const myGen = scrollGeneration;
-    autoScrolling = true;
-    autoScrollResetTimer = setTimeout(() => {
-      if (scrollGeneration === myGen) autoScrolling = false;
-    }, 1800);
-
-    const targetSid = stripSessionPrefix(explicitSid || getActiveSessionId() || "");
-
-    const findTarget = () => {
-      if (targetSid && !isDomShowingSession(targetSid)) return null;
-      return (
-        document.querySelector?.(`[data-chat-turn="${turnNum}"]`) ||
-        document.querySelector?.(`[data-turn-process="${turnNum}"]`) ||
-        document.querySelector?.(`[data-turn-tail="${turnNum}"]`) ||
-        null
-      );
-    };
-
-    const existing = switchingSession ? null : findTarget();
-    if (!existing && targetSid) {
-      const pendingLoad = requestLoadThroughForTurn(targetSid, turnNum);
-      if (pendingLoad) {
-        await pendingLoad;
-        if (scrollGeneration !== myGen) return;
-      }
-    }
-
-    const prefersReduced =
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      Boolean(window.matchMedia("(prefers-reduced-motion: reduce)")?.matches);
-    const scrollBehavior = !prefersReduced && readSmoothPreference() ? "smooth" : "auto";
-
-    const positionOnce = (behavior: "smooth" | "auto"): boolean => {
-      const targetEl = findTarget();
-      if (!targetEl) return false;
-      const container =
-        targetEl.closest?.("[data-chat-flow-key]") || targetEl.parentElement || targetEl;
-      const scrollEl = findScroller(targetEl);
-
-      if (!scrollEl || scrollEl === document.documentElement || scrollEl === document.body) {
-        if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
-          const top = container.getBoundingClientRect().top + (window.scrollY || 0) - 24;
-          window.scrollTo({ top: Math.max(0, top), behavior });
-        }
-      } else if (typeof scrollEl.scrollTo === "function") {
-        const diff =
-          container.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top;
-        scrollEl.scrollTo({
-          top: Math.max(0, (scrollEl.scrollTop || 0) + diff - 24),
-          behavior,
-        });
-      } else if (typeof container.scrollIntoView === "function") {
-        container.scrollIntoView({ behavior, block: "start" });
-      }
-      return true;
-    };
-
-    const jump = (): boolean => {
-      if (!positionOnce(scrollBehavior)) return false;
-      activeScrollTimer = setTimeout(
-        () => {
-          if (scrollGeneration !== myGen) return;
-          activeScrollTimer = null;
-          autoScrolling = false;
-          const targetEl = findTarget();
-          if (!targetEl) return;
-          const top = targetEl.getBoundingClientRect().top;
-          if (top < 0 || top > 140) positionOnce("auto");
-        },
-        scrollBehavior === "smooth" ? 900 : 120,
-      );
-      return true;
-    };
-
-    // Fast path ONLY when staying inside an already-mounted session
-    if (!switchingSession) {
-      const immediate = findTarget();
-      if (immediate) {
-        const rect = immediate.getBoundingClientRect();
-        const vh = (typeof window !== "undefined" && window.innerHeight) || 800;
-        if (rect.bottom > -vh && rect.top < vh * 2) {
-          jump();
-          return;
-        }
-      }
-    }
-
-    // Cross-session or far/unmounted turn: wait for loadThrough + virtualized row position stability
-    let lastHeight = -1;
-    let lastCount = -1;
-    let lastTargetTop: number | null = null;
-    let stableTicks = 0;
-    let attempts = 0;
-
-    activeScrollTimer = setInterval(() => {
-      if (scrollGeneration !== myGen) return;
-      attempts += 1;
-
-      let targetEl = findTarget();
-      if (!targetEl && attempts <= 24 && attempts % 3 === 1 && targetSid) {
-        void requestLoadThroughForTurn(targetSid, turnNum);
-        targetEl = findTarget();
-      }
-
-      const scroller = targetEl ? findScroller(targetEl) : null;
-      const height = scroller ? scroller.scrollHeight ?? -1 : -1;
-      const count = document.querySelectorAll?.("[data-chat-turn]")?.length ?? 0;
-      const top = targetEl ? Math.round(targetEl.getBoundingClientRect().top) : null;
-
-      const stable =
-        Boolean(targetEl) &&
-        height === lastHeight &&
-        count === lastCount &&
-        lastTargetTop !== null &&
-        top !== null &&
-        Math.abs(top - lastTargetTop) < 2;
-
-      if (stable) stableTicks += 1;
-      else stableTicks = 0;
-
-      lastHeight = height;
-      lastCount = count;
-      lastTargetTop = top;
-
-      const timedOut = attempts > 80;
-      if (targetEl && (stableTicks >= 2 || timedOut)) {
-        clearScrollTimers();
-        jump();
-      } else if (timedOut) {
-        clearScrollTimers();
-      }
-    }, 120);
-  }
-
-  // ---- Address-bar following & browser Back/Forward synchronization ----
-  let settled = target === null;
+  // ---- History & URL state machine ----
+  let settled = bootTarget === null;
+  let bootInFlight = false;
   let popstatePendingSid: string | null = null;
+  let popstatePendingBlank = false;
   let lastSyncedId: string | null = null;
   let lastSyncedUrl: string | null = null;
   let lastVisibleTurn: number | null = null;
+  let pendingSeqForSession: { sid: string; seq: number } | null = null;
+
+  const stampOutgoingScrollTop = (): void => {
+    if (typeof history === "undefined" || typeof location === "undefined") return;
+    const top = scrollCtrl.readCurrentScrollTop();
+    if (top === null) return;
+    try {
+      const currentState =
+        history.state && typeof history.state === "object" ? history.state : {};
+      const href = (location.pathname || "/") + (location.search || "") + (location.hash || "");
+      history.replaceState({ ...currentState, scrollTop: top }, "", href);
+    } catch {
+      // ignore History API error
+    }
+  };
 
   interface SyncUrlOptions {
     readonly push?: boolean;
     readonly turn?: number | null;
+    readonly preserveSeq?: number | null;
   }
 
   const syncUrl = (currentId?: string | null, opts: SyncUrlOptions = {}): void => {
-    if (!readFlag(FOLLOW_KEY, true) || typeof location === "undefined" || typeof history === "undefined") {
-      return;
-    }
+    if (typeof location === "undefined" || typeof history === "undefined") return;
     try {
       const resolvedRaw = currentId !== undefined ? currentId : getActiveSessionId();
       const cleanId = resolvedRaw ? stripSessionPrefix(resolvedRaw) : null;
 
+      // Blank / "+ New Chat" state: pushState("/") when leaving an active session so Back returns to it!
       if (!cleanId) {
         if (!settled) return;
-        const hasStaleParams =
-          lastSyncedId !== null ||
-          /[?&](?:session|workspace|new)=/.test(location.search || "") ||
-          /^#turn[-=_]?\d+$/i.test(location.hash || "");
-        if (!hasStaleParams) return;
+        const hadSession = lastSyncedId !== null;
+        const hasUrlParams =
+          /[?&](?:session|workspace|seq|new|prompt|turn)=/.test(location.search || "") ||
+          /^#turn-\d+$/i.test(location.hash || "");
+        if (!hadSession && !hasUrlParams) return;
 
-        const cleared = formatDeepLinkUrl({
+        const cleared = formatAddressBarUrl({
           pathname: location.pathname || "/",
           search: location.search || "",
           sessionId: null,
         });
+
+        const isPopBlank = popstatePendingBlank;
+        popstatePendingBlank = false;
+        popstatePendingSid = null;
+        pendingSeqForSession = null;
         lastVisibleTurn = null;
         lastSyncedId = null;
-        if (cleared === lastSyncedUrl) return;
+
+        if (cleared === lastSyncedUrl && !hadSession) return;
         lastSyncedUrl = cleared;
-        history.replaceState({ sessionId: null, turn: null }, "", cleared);
+
+        if (hadSession && !isPopBlank) {
+          history.pushState({ sessionId: null, turn: null }, "", cleared);
+        } else {
+          history.replaceState({ sessionId: null, turn: null }, "", cleared);
+        }
         return;
       }
 
       const isSameSession = cleanId === lastSyncedId;
-      if (!isSameSession && opts.turn === undefined) {
-        lastVisibleTurn = null;
+      if (!isSameSession) {
+        if (pendingSeqForSession && pendingSeqForSession.sid !== cleanId) {
+          pendingSeqForSession = null;
+        }
+        if (opts.turn === undefined) {
+          lastVisibleTurn = null;
+          // Cancel any in-flight scroll poll belonging to the previous session (e.g. sidebar click / prompt-edit fork)
+          scrollCtrl.cancel();
+        }
       }
 
-      // Preserve existing #turn-N hash ONLY while staying on the same session
-      // (prevents leaking Session A's #turn-14 onto Session B on switch or fork).
-      const preserveHash =
-        opts.turn === undefined && isSameSession ? location.hash || null : null;
+      const activePendingSeq =
+        opts.preserveSeq !== undefined
+          ? opts.preserveSeq
+          : pendingSeqForSession?.sid === cleanId
+            ? pendingSeqForSession.seq
+            : null;
 
-      const next = formatDeepLinkUrl({
+      const preserveHash =
+        opts.turn === undefined && isSameSession && activePendingSeq === null
+          ? location.hash || null
+          : null;
+
+      const next = formatAddressBarUrl({
         pathname: location.pathname || "/",
         search: location.search || "",
         sessionId: cleanId,
         turn: opts.turn,
+        preserveSeq: opts.turn !== null && opts.turn !== undefined ? null : activePendingSeq,
         preserveHash,
       });
 
@@ -463,12 +269,21 @@ export function apply(ctx: any): void {
 
       const isPopstateMatch =
         popstatePendingSid !== null && cleanId === stripSessionPrefix(popstatePendingSid);
+      // Materializing a blank chat (lastSyncedId === null) uses replaceState; switching S1 -> S2 uses pushState!
       const shouldPush =
         Boolean(opts.push) ||
         (!isPopstateMatch && lastSyncedId !== null && cleanId !== lastSyncedId);
 
+      popstatePendingBlank = false;
+      if (!isPopstateMatch && opts.push) {
+        popstatePendingSid = null;
+      }
+
       lastSyncedUrl = next;
       lastSyncedId = cleanId;
+      if (opts.turn !== undefined) {
+        lastVisibleTurn = opts.turn;
+      }
 
       const statePayload = { sessionId: cleanId, turn: opts.turn ?? null };
       if (isPopstateMatch) {
@@ -480,77 +295,53 @@ export function apply(ctx: any): void {
         history.replaceState(statePayload, "", next);
       }
     } catch {
-      // ignore cross-origin or History API errors
+      // ignore History API error
     }
   };
 
-  // ---- Discourse-style reading-line #turn-N tracking ----
+  const scrollCtrl = createScrollController({
+    ctx,
+    sessions,
+    getActiveSessionId,
+    onResolvedTurn: (cleanSid, resolvedTurn) => {
+      if (pendingSeqForSession?.sid === cleanSid) {
+        pendingSeqForSession = null;
+      }
+      if (cleanSid === (lastSyncedId || getActiveSessionId())) {
+        lastVisibleTurn = resolvedTurn;
+        syncUrl(cleanSid, { push: false, turn: resolvedTurn, preserveSeq: null });
+      }
+    },
+  });
+
+  // ---- Tail-clean passive scroll #turn-N tracking ----
   let scrollDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const getActiveTurnFromDom = (): number | null => {
-    if (typeof document === "undefined") return null;
-    const scrollEl = findScroller(null);
-    if (!scrollEl || typeof scrollEl.getBoundingClientRect !== "function") return null;
-
-    const rect = scrollEl.getBoundingClientRect();
-    const vh = (typeof window !== "undefined" && window.innerHeight) || 800;
-    const readingLine = rect.top + Math.min(96, (scrollEl.clientHeight || vh) * 0.2);
-
-    const chatRows = document.querySelectorAll?.("[data-chat-turn]") || [];
-    let found: number | null = null;
-    for (const row of chatRows as Iterable<any>) {
-      if (row.getBoundingClientRect().top > readingLine) break;
-      const raw = row.dataset?.chatTurn ?? row.getAttribute?.("data-chat-turn");
-      const parsed = Number(raw);
-      if (Number.isSafeInteger(parsed) && parsed >= 0) found = parsed;
-    }
-    if (found !== null) return found;
-
-    const turnElements =
-      document.querySelectorAll?.("[data-chat-turn], [data-turn-tail], [data-turn-process]") || [];
-    const viewportCenter = vh / 2;
-    let closestTurn: number | null = null;
-    let closestDist = Infinity;
-
-    for (const el of turnElements as Iterable<any>) {
-      const elRect = el.getBoundingClientRect();
-      if (elRect.top <= vh && elRect.bottom >= 0) {
-        const rawTurn =
-          el.dataset?.chatTurn ||
-          el.getAttribute?.("data-chat-turn") ||
-          el.getAttribute?.("data-turn-tail") ||
-          el.getAttribute?.("data-turn-process");
-        if (rawTurn !== null && rawTurn !== undefined && rawTurn !== "") {
-          const parsed = Number.parseInt(String(rawTurn), 10);
-          if (Number.isSafeInteger(parsed) && parsed >= 0) {
-            const dist = Math.abs((elRect.top + elRect.bottom) / 2 - viewportCenter);
-            if (dist < closestDist) {
-              closestDist = dist;
-              closestTurn = parsed;
-            }
-          }
-        }
-      }
-    }
-    return closestTurn;
-  };
-
   const updateVisibleTurn = (): void => {
-    if (autoScrolling || !settled) return;
+    if (scrollCtrl.isAutoScrolling() || !settled || !readTrackTurnPreference()) return;
     const activeSid = getActiveSessionId();
     if (!activeSid) return;
-    const currentTurn = getActiveTurnFromDom();
-    if (currentTurn !== null) {
-      if (currentTurn !== lastVisibleTurn || activeSid !== lastSyncedId) {
-        lastVisibleTurn = currentTurn;
-        syncUrl(activeSid, { turn: currentTurn });
+
+    const reading = scrollCtrl.readTailCleanTurn();
+    if (!reading) return;
+
+    if (reading.atBottom) {
+      if (lastVisibleTurn !== null || (location?.hash && /^#turn-\d+$/i.test(location.hash))) {
+        lastVisibleTurn = null;
+        syncUrl(activeSid, { turn: null });
       }
-    } else if (activeSid !== lastSyncedId) {
-      syncUrl(activeSid);
+      return;
+    }
+
+    if (reading.turn !== null && (reading.turn !== lastVisibleTurn || activeSid !== lastSyncedId)) {
+      lastVisibleTurn = reading.turn;
+      syncUrl(activeSid, { turn: reading.turn });
     }
   };
 
-  const onScroll = (): void => {
+  const onScroll = (event: any): void => {
+    if (scrollCtrl.isAutoScrolling() || !readTrackTurnPreference()) return;
+    if (!scrollCtrl.isChatScrollEvent(event)) return;
     if (scrollDebounceTimer !== null) clearTimeout(scrollDebounceTimer);
     scrollDebounceTimer = setTimeout(updateVisibleTurn, 150);
   };
@@ -560,25 +351,52 @@ export function apply(ctx: any): void {
   }
 
   // ---- Browser Back / Forward (popstate) ----
-  const onPopState = (): void => {
+  const onPopState = (event: any): void => {
+    scrollCtrl.cancel();
+    if (typeof location !== "undefined") {
+      lastSyncedUrl = (location.pathname || "/") + (location.search || "") + (location.hash || "");
+    }
+
     const nextTarget = readCurrentLocationTarget();
-    if (!nextTarget) return;
+    const current = getActiveSessionId();
+
+    if (!nextTarget) {
+      lastVisibleTurn = null;
+      lastSyncedId = null;
+      if (current && uiWorkspace && typeof uiWorkspace.startSession === "function") {
+        popstatePendingBlank = true;
+        try {
+          uiWorkspace.startSession();
+        } catch {
+          popstatePendingBlank = false;
+        }
+      }
+      return;
+    }
 
     if (nextTarget.kind === "session") {
       const actualId = resolveSessionId(nextTarget.id, getById());
       if (!actualId) return;
       const cleanTarget = stripSessionPrefix(actualId);
-      const current = getActiveSessionId();
       const switching = cleanTarget !== current;
+      lastSyncedId = cleanTarget;
+      lastVisibleTurn = nextTarget.turn;
+
       if (switching) {
         popstatePendingSid = cleanTarget;
-        openSession(actualId);
-      }
-      if (nextTarget.turn !== null) {
-        void scrollToTurn(nextTarget.turn, actualId, switching);
+        void openSession(actualId).then(() => {
+          if (nextTarget.turn !== null || nextTarget.seq !== null) {
+            void scrollCtrl.scrollToAnchor(nextTarget.turn, nextTarget.seq, actualId, true);
+          }
+        });
+      } else if (nextTarget.turn !== null || nextTarget.seq !== null) {
+        void scrollCtrl.scrollToAnchor(nextTarget.turn, nextTarget.seq, actualId, false);
+      } else if (typeof event?.state?.scrollTop === "number") {
+        scrollCtrl.restoreScrollTop(event.state.scrollTop);
       }
     } else if (nextTarget.kind === "turn") {
-      void scrollToTurn(nextTarget.turn, getActiveSessionId(), false);
+      lastVisibleTurn = nextTarget.turn;
+      void scrollCtrl.scrollToAnchor(nextTarget.turn, null, current, false);
     } else if (nextTarget.kind === "workspace") {
       void openWorkspace(nextTarget.id);
     }
@@ -588,132 +406,306 @@ export function apply(ctx: any): void {
     window.addEventListener("popstate", onPopState);
   }
 
-  // ---- In-chat link interceptor (conversation://, #turn-N, and same-origin ?session=/?workspace=) ----
-  const onDocumentClick = (e: any): void => {
-    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
-      return;
+  // ---- Tiered catalog-verified link interceptor + modifier/auxclick rebasing ----
+  const verifyClassifiedLink = (
+    classified: ClassifiedLink,
+  ):
+    | { kind: "session"; canonicalId: string; turn: number | null; seq: number | null }
+    | { kind: "workspace"; workspaceId: string }
+    | { kind: "turn"; turn: number }
+    | null => {
+    const { target, scope } = classified;
+    if (target.kind === "turn") {
+      return { kind: "turn", turn: target.turn };
     }
+    if (target.kind === "workspace") {
+      if (scope === "same-origin") {
+        return { kind: "workspace", workspaceId: target.id };
+      }
+      const items = workspaces?.list?.getSnapshot?.()?.items;
+      const exists = Boolean(items?.some?.((w: any) => w.workspaceId === target.id));
+      return exists ? { kind: "workspace", workspaceId: target.id } : null;
+    }
+
+    // Session target: tiered verification BEFORE preventDefault()
+    // - same-origin / scheme / loopback: full UUID or unambiguous >=8-char hex prefix in byId
+    // - arbitrary cross-origin (e.g. saved Tailscale/LAN URL): strict full UUID exact match in byId
+    const resolved = resolveSessionId(target.id, getById(), {
+      minPrefixLength: 8,
+      requireFullUuid: scope === "cross-origin",
+    });
+    if (!resolved) {
+      // On same-origin only, warn without hijacking external/dev-server URLs
+      if (scope === "same-origin" || scope === "scheme") {
+        console.warn(`[dsh-deeplink] session '${target.id}' not found in catalog`);
+      }
+      return null;
+    }
+    return { kind: "session", canonicalId: resolved, turn: target.turn, seq: target.seq };
+  };
+
+  const buildRebasedUrl = (
+    verified:
+      | { kind: "session"; canonicalId: string; turn: number | null; seq: number | null }
+      | { kind: "workspace"; workspaceId: string },
+  ): string | null => {
+    if (typeof window === "undefined" || !window.location?.origin) return null;
+    const base = window.location.origin.replace(/\/+$/, "");
+    const path = window.location.pathname || "/";
+    if (verified.kind === "workspace") {
+      return `${base}${path}?workspace=${encodeURIComponent(verified.workspaceId)}`;
+    }
+    const cleanSid = stripSessionPrefix(verified.canonicalId);
+    const seqParam =
+      verified.turn === null && verified.seq !== null ? `&seq=${verified.seq}` : "";
+    const hash = verified.turn !== null ? `#turn-${verified.turn}` : "";
+    return `${base}${path}?session=${cleanSid}${seqParam}${hash}`;
+  };
+
+  const findAnchorClassified = (e: any): ClassifiedLink | null => {
     const anchor =
       e.target && typeof e.target.closest === "function" ? e.target.closest("a") : null;
-    if (!anchor) return;
+    if (!anchor) return null;
     const href = anchor.getAttribute?.("href") || "";
-    if (!href) return;
-
+    if (!href) return null;
     const origin = typeof window !== "undefined" ? window.location?.origin || null : null;
     const pathname = typeof window !== "undefined" ? window.location?.pathname || "/" : "/";
-    const parsed = parseInChatLink(href, origin, pathname);
-    if (!parsed) return;
+    return classifyHref(href, origin, pathname);
+  };
+
+  const onDocumentClick = (e: any): void => {
+    if (e.defaultPrevented || e.shiftKey || e.altKey) return;
+    const isModifierNewTab = e.button === 0 && (e.metaKey || e.ctrlKey);
+    const isPlainLeftClick = e.button === 0 && !e.metaKey && !e.ctrlKey;
+    if (!isPlainLeftClick && !isModifierNewTab) return;
+
+    const classified = findAnchorClassified(e);
+    if (!classified) return;
+
+    const verified = verifyClassifiedLink(classified);
+    if (!verified) {
+      // Same-origin dead session links shouldn't spawn duplicate broken tabs
+      if (isPlainLeftClick && (classified.scope === "same-origin" || classified.scope === "scheme")) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      return;
+    }
+
+    // Cmd/Ctrl+click on cross-origin or scheme link: rebase to current origin and open new tab!
+    if (isModifierNewTab) {
+      if (classified.scope !== "same-origin" && verified.kind !== "turn") {
+        const rebased = buildRebasedUrl(verified);
+        if (rebased && typeof window !== "undefined" && typeof window.open === "function") {
+          e.preventDefault();
+          e.stopPropagation();
+          window.open(rebased, "_blank", "noopener,noreferrer");
+        }
+      }
+      return;
+    }
 
     e.preventDefault();
     e.stopPropagation();
+    popstatePendingSid = null;
+    popstatePendingBlank = false;
 
-    if (parsed.kind === "session") {
-      const actualSid = resolveSessionId(parsed.sessionId, getById());
-      if (!actualSid) {
-        console.warn(`[dsh-deeplink] session '${parsed.sessionId}' not found in catalog`);
-        return;
-      }
-      const cleanActual = stripSessionPrefix(actualSid);
+    if (verified.kind === "session") {
+      const cleanActual = stripSessionPrefix(verified.canonicalId);
       const cleanCurrent = getActiveSessionId();
       const switching = cleanActual !== cleanCurrent;
+      const resolvedAnchor = scrollCtrl.resolveAnchor(
+        cleanActual,
+        verified.turn,
+        verified.seq,
+        false,
+      );
+
+      if (!switching && (resolvedAnchor.turn !== null || verified.seq !== null)) {
+        stampOutgoingScrollTop();
+      } else if (switching) {
+        stampOutgoingScrollTop();
+      }
+
+      if (resolvedAnchor.turn === null && verified.seq !== null) {
+        pendingSeqForSession = { sid: cleanActual, seq: verified.seq };
+      } else {
+        pendingSeqForSession = null;
+      }
 
       if (switching) {
-        openSession(actualSid);
-        syncUrl(actualSid, { push: true, turn: parsed.turn });
-      } else if (parsed.turn !== null) {
-        syncUrl(actualSid, { push: true, turn: parsed.turn });
+        syncUrl(cleanActual, {
+          push: true,
+          turn: resolvedAnchor.turn,
+          preserveSeq: resolvedAnchor.turn === null ? verified.seq : null,
+        });
+        void openSession(verified.canonicalId).then(() => {
+          if (verified.turn !== null || verified.seq !== null) {
+            void scrollCtrl.scrollToAnchor(
+              verified.turn,
+              verified.seq,
+              verified.canonicalId,
+              true,
+            );
+          }
+        });
+      } else if (verified.turn !== null || verified.seq !== null) {
+        syncUrl(cleanActual, {
+          push: true,
+          turn: resolvedAnchor.turn,
+          preserveSeq: resolvedAnchor.turn === null ? verified.seq : null,
+        });
+        void scrollCtrl.scrollToAnchor(verified.turn, verified.seq, verified.canonicalId, false);
       }
-      if (parsed.turn !== null) {
-        void scrollToTurn(parsed.turn, actualSid, switching);
-      }
-    } else if (parsed.kind === "turn") {
+    } else if (verified.kind === "turn") {
       const activeSid = getActiveSessionId();
+      stampOutgoingScrollTop();
       if (activeSid) {
-        syncUrl(activeSid, { push: true, turn: parsed.turn });
+        syncUrl(activeSid, { push: true, turn: verified.turn });
       }
-      void scrollToTurn(parsed.turn, activeSid, false);
-    } else if (parsed.kind === "workspace") {
-      void openWorkspace(parsed.workspaceId);
+      void scrollCtrl.scrollToAnchor(verified.turn, null, activeSid, false);
+    } else if (verified.kind === "workspace") {
+      stampOutgoingScrollTop();
+      void openWorkspace(verified.workspaceId);
+    }
+  };
+
+  const onDocumentAuxClick = (e: any): void => {
+    if (e.defaultPrevented || e.button !== 1) return;
+    const classified = findAnchorClassified(e);
+    if (!classified || classified.scope === "same-origin") return;
+    const verified = verifyClassifiedLink(classified);
+    if (!verified || verified.kind === "turn") return;
+    const rebased = buildRebasedUrl(verified);
+    if (rebased && typeof window !== "undefined" && typeof window.open === "function") {
+      e.preventDefault();
+      e.stopPropagation();
+      window.open(rebased, "_blank", "noopener,noreferrer");
     }
   };
 
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
     document.addEventListener("click", onDocumentClick, true);
+    document.addEventListener("auxclick", onDocumentAuxClick, true);
   }
 
-  // ---- One-shot boot target resolution + reactive session following ----
-  const onSessionList = (): void => {
+  // ---- Dual-ready cold boot settlement + reactive session following ----
+  const trySettleBoot = (): void => {
+    if (settled || bootInFlight || !bootTarget) return;
+
     const sessionList = sessions.list.getSnapshot();
+    const workspaceList = workspaces.list.getSnapshot();
+
+    if (bootTarget.kind === "workspace") {
+      if (workspaceList.phase !== "ready") return;
+      const found = workspaceList.items?.some?.(
+        (item: any) => item.workspaceId === bootTarget.id,
+      );
+      if (!found) {
+        console.warn(
+          `[dsh-deeplink] workspace '${bootTarget.id}' not found; ignoring deep-link parameter`,
+        );
+        settled = true;
+        syncUrl(getActiveSessionId());
+        return;
+      }
+      bootInFlight = true;
+      void openWorkspace(bootTarget.id).finally(() => {
+        bootInFlight = false;
+        settled = true;
+        syncUrl(getActiveSessionId());
+      });
+      return;
+    }
+
+    // Wait for BOTH sessions.list and workspaces.list so archivedSessionIds is populated
+    if (sessionList.phase !== "ready" || workspaceList.phase !== "ready") return;
+
     const activeSid = getActiveSessionId();
 
-    if (settled) {
-      syncUrl(activeSid);
-      return;
-    }
-
-    if (!target || target.kind === "workspace") return;
-    if (sessionList.phase !== "ready") return;
-
-    if (target.kind === "turn") {
+    if (bootTarget.kind === "turn") {
       settled = true;
-      if (activeSid) syncUrl(activeSid, { turn: target.turn });
-      void scrollToTurn(target.turn, activeSid, false);
+      if (activeSid) {
+        syncUrl(activeSid, { push: false, turn: bootTarget.turn });
+      }
+      void scrollCtrl.scrollToAnchor(bootTarget.turn, null, activeSid, false);
       return;
     }
 
-    const actualId = resolveSessionId(target.id, sessionList.byId);
+    const actualId = resolveSessionId(bootTarget.id, sessionList.byId, { minPrefixLength: 8 });
     if (!actualId) {
-      console.warn(`[dsh-deeplink] session '${target.id}' not found; falling back to previous session`);
+      console.warn(
+        `[dsh-deeplink] session '${bootTarget.id}' not found; falling back to previous session`,
+      );
       settled = true;
       const rolledBack = rollbackPreseededStorage();
-      const fallbackId = rolledBack ? resolveSessionId(rolledBack, sessionList.byId) : null;
+      const fallbackId = rolledBack
+        ? resolveSessionId(rolledBack, sessionList.byId, { minPrefixLength: 8 })
+        : null;
       if (!activeSid && fallbackId) {
-        openSession(fallbackId);
-        syncUrl(fallbackId);
+        void openSession(fallbackId).then(() => {
+          syncUrl(fallbackId);
+        });
       } else {
         syncUrl(activeSid);
       }
       return;
     }
 
-    settled = true;
-    didPreseedStorage = false;
+    preseededValue = null;
     const cleanActual = stripSessionPrefix(actualId);
     const switching = cleanActual !== activeSid;
-    if (switching) {
-      openSession(actualId);
+    const resolvedAnchor = scrollCtrl.resolveAnchor(
+      cleanActual,
+      bootTarget.turn,
+      bootTarget.seq,
+      false,
+    );
+
+    if (resolvedAnchor.turn === null && bootTarget.seq !== null) {
+      pendingSeqForSession = { sid: cleanActual, seq: bootTarget.seq };
     }
-    syncUrl(actualId, { push: false, turn: target.turn });
-    if (target.turn !== null) {
-      void scrollToTurn(target.turn, actualId, switching);
-    }
+
+    bootInFlight = true;
+    const openPromise = switching ? openSession(actualId) : Promise.resolve();
+    void openPromise.finally(() => {
+      bootInFlight = false;
+      settled = true;
+      syncUrl(cleanActual, {
+        push: false,
+        turn: resolvedAnchor.turn,
+        preserveSeq: resolvedAnchor.turn === null ? bootTarget.seq : null,
+      });
+      if (bootTarget.turn !== null || bootTarget.seq !== null) {
+        void scrollCtrl.scrollToAnchor(bootTarget.turn, bootTarget.seq, actualId, switching);
+      }
+    });
   };
 
-  const onWorkspaceList = (): void => {
-    if (settled || !target || target.kind !== "workspace") return;
-    const workspaceList = workspaces.list.getSnapshot();
-    if (workspaceList.phase !== "ready") return;
-    const workspace = workspaceList.items?.find?.(
-      (item: any) => item.workspaceId === target.id,
-    );
-    if (workspace === undefined) {
-      console.warn(`[dsh-deeplink] workspace '${target.id}' not found; ignoring deep-link parameter`);
-      settled = true;
-      syncUrl(getActiveSessionId());
+  const onCatalogChange = (): void => {
+    if (!settled) {
+      trySettleBoot();
       return;
     }
-    settled = true;
-    void openWorkspace(target.id);
+    syncUrl(getActiveSessionId());
   };
 
-  const offSessions = sessions.list.subscribe(onSessionList);
-  const offWorkspaces = workspaces.list.subscribe(onWorkspaceList);
-  onSessionList();
-  onWorkspaceList();
+  const offSessions = sessions.list.subscribe(onCatalogChange);
+  const offWorkspaces = workspaces.list.subscribe(onCatalogChange);
+  onCatalogChange();
 
   ctx.effect(() => mountDeeplinkStyles(), "dsh-deeplink: styles");
 
-  const DeeplinkSettings = createDeeplinkSettings(React, ctx);
+  const DeeplinkSettings = createDeeplinkSettings(React, ctx, Primitives, (trackTurnEnabled) => {
+    if (!trackTurnEnabled) {
+      scrollCtrl.clearPinnedTurn();
+      const activeSid = getActiveSessionId();
+      if (activeSid && lastVisibleTurn !== null) {
+        lastVisibleTurn = null;
+        syncUrl(activeSid, { push: false, turn: null });
+      }
+    }
+  });
   ctx.effect(() => {
     return ctx.slots.inject("plugins.bundle.config", () =>
       ctx.slots.register(
@@ -728,8 +720,8 @@ export function apply(ctx: any): void {
 
   const TurnPermalinkAction = createTurnPermalinkAction(React, {
     ctx,
-    sessions,
     getActiveSessionId,
+    primitives: Primitives,
   });
   ctx.effect(() => {
     return ctx.slots.inject("conversation.chat.assistant-actions", () =>
@@ -754,12 +746,13 @@ export function apply(ctx: any): void {
       }
       if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
         document.removeEventListener("click", onDocumentClick, true);
+        document.removeEventListener("auxclick", onDocumentAuxClick, true);
       }
       if (scrollDebounceTimer !== null) {
         clearTimeout(scrollDebounceTimer);
         scrollDebounceTimer = null;
       }
-      clearScrollTimers();
+      scrollCtrl.cancel();
     },
     "dsh-deeplink: subscriptions and DOM listeners",
   );

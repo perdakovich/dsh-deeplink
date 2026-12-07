@@ -1,7 +1,7 @@
 {
   "name": "dsh-deeplink",
-  "version": "2026.12.5",
-  "description": "Deep-link routing, #turn-N anchors, and conversation:// permalinks for DeepSeek Harness Web UI",
+  "version": "2026.12.7",
+  "description": "Deep-link routing, #turn-N / &seq=N anchors, and permalinks for DeepSeek Harness Web UI",
   "type": "module",
   "license": "MIT",
   "author": "PERDUN PERDAKOVICH",

@@ -1,63 +1,88 @@
 export type DeeplinkLocaleKey =
   | "settingsTitle"
-  | "settingsDesc"
-  | "jumpTitle"
-  | "jumpDesc"
-  | "followTitle"
-  | "followDesc"
+  | "originTitle"
+  | "originDesc"
+  | "originAutoSuffix"
+  | "originClear"
+  | "formatTitle"
+  | "formatDesc"
+  | "formatHttp"
+  | "formatConv"
+  | "trackTurnTitle"
+  | "trackTurnDesc"
   | "smoothTitle"
   | "smoothDesc"
-  | "copyTurnLink"
-  | "copiedTurnLink";
+  | "copyLink"
+  | "copied";
 
 export const DICTIONARIES: Record<string, Record<DeeplinkLocaleKey, string>> = {
   en: {
     settingsTitle: "Deep Links",
-    settingsDesc: "URL routing (?session= / ?workspace=), #turn-N anchors, and address-bar sync",
-    jumpTitle: "Open target from URL on load",
-    jumpDesc: "Read ?session=, ?workspace=, and #turn-N when the page opens",
-    followTitle: "Keep address bar synced",
-    followDesc: "Track the active conversation and visible turn in the URL via History API",
-    smoothTitle: "Smooth turn glide",
-    smoothDesc: "Glide smoothly to #turn-N and conversation:// targets (instant when off)",
-    copyTurnLink: "Copy turn link",
-    copiedTurnLink: "Turn link copied",
+    originTitle: "Base URL",
+    originDesc: "Host for copied links; blank uses current tab",
+    originAutoSuffix: "auto",
+    originClear: "Clear",
+    formatTitle: "Link format",
+    formatDesc: "Default on click; Shift+click flips",
+    formatHttp: "HTTP URL",
+    formatConv: "conversation://",
+    trackTurnTitle: "Track turn in URL",
+    trackTurnDesc: "Show #turn-N when scrolling up; clears at bottom",
+    smoothTitle: "Smooth scroll",
+    smoothDesc: "Animate nearby jumps in the same session",
+    copyLink: "Copy link",
+    copied: "Copied",
   },
   zh: {
     settingsTitle: "深链",
-    settingsDesc: "控制 URL 参数（?session= / ?workspace=）、轮次锚点 (#turn-N) 与地址栏同步",
-    jumpTitle: "加载时跳转到指定对话",
-    jumpDesc: "页面打开时读取 ?session=、?workspace= 与 #turn-N 并切换至目标位置",
-    followTitle: "地址栏实时跟随",
-    followDesc: "随当前对话与阅读轮次自动同步浏览器地址栏链接",
-    smoothTitle: "平滑轮次跳转",
-    smoothDesc: "点击轮次链接或历史跳转时使用平滑滚动（关闭则即时定位）",
-    copyTurnLink: "复制轮次链接",
-    copiedTurnLink: "已复制轮次链接",
+    originTitle: "基础 URL",
+    originDesc: "复制链接时使用的域名；留空则使用当前标签页",
+    originAutoSuffix: "自动",
+    originClear: "清除",
+    formatTitle: "链接格式",
+    formatDesc: "单击默认格式；Shift+单击切换",
+    formatHttp: "HTTP 链接",
+    formatConv: "conversation://",
+    trackTurnTitle: "在 URL 中追踪轮次",
+    trackTurnDesc: "上翻时显示 #turn-N，回到底部时自动清除",
+    smoothTitle: "平滑滚动",
+    smoothDesc: "同会话近距跳转时使用平滑动画",
+    copyLink: "复制链接",
+    copied: "已复制",
   },
   ja: {
     settingsTitle: "ディープリンク",
-    settingsDesc: "URL パラメータ（?session= / ?workspace=）、#turn-N アンカー、アドレスバー同期",
-    jumpTitle: "読み込み時に URL の対象を開く",
-    jumpDesc: "ページ起動時に ?session=・?workspace=・#turn-N を読み取って移動します",
-    followTitle: "アドレスバーを自動同期",
-    followDesc: "表示中の会話とターンに合わせてブラウザの URL を更新します",
-    smoothTitle: "スムーズなターン移動",
-    smoothDesc: "ターンリンクへの移動をスムーズスクロールで行います（オフで即時移動）",
-    copyTurnLink: "ターンリンクをコピー",
-    copiedTurnLink: "リンクをコピーしました",
+    originTitle: "ベース URL",
+    originDesc: "コピー時のホスト；空欄なら現在のタブを使用",
+    originAutoSuffix: "自動",
+    originClear: "クリア",
+    formatTitle: "リンク形式",
+    formatDesc: "クリックで標準形式；Shift+クリックで切替",
+    formatHttp: "HTTP URL",
+    formatConv: "conversation://",
+    trackTurnTitle: "URL でターンを追跡",
+    trackTurnDesc: "履歴を遡ると #turn-N を表示、最下部で消去",
+    smoothTitle: "スムーズスクロール",
+    smoothDesc: "同一セッション内の近距移動を滑らかに表示",
+    copyLink: "リンクをコピー",
+    copied: "コピーしました",
   },
   ru: {
     settingsTitle: "Прямые ссылки",
-    settingsDesc: "Маршрутизация URL (?session= / ?workspace=), якоря #turn-N и синхронизация адреса",
-    jumpTitle: "Переходить по URL при загрузке",
-    jumpDesc: "Открывать диалог, проект и ход из ?session=, ?workspace= и #turn-N при старте",
-    followTitle: "Синхронизировать адресную строку",
-    followDesc: "Обновлять URL при переключении диалогов и прокрутке ходов",
-    smoothTitle: "Плавная прокрутка к ходу",
-    smoothDesc: "Плавно прокручивать к #turn-N и ссылкам conversation:// (мгновенно, если выкл.)",
-    copyTurnLink: "Скопировать ссылку на ход",
-    copiedTurnLink: "Ссылка скопирована",
+    originTitle: "Базовый URL",
+    originDesc: "Хост для скопированных ссылок; пусто — текущая вкладка",
+    originAutoSuffix: "авто",
+    originClear: "Очистить",
+    formatTitle: "Формат ссылки",
+    formatDesc: "По клику; Shift+клик меняет формат",
+    formatHttp: "HTTP URL",
+    formatConv: "conversation://",
+    trackTurnTitle: "Отслеживать ход в URL",
+    trackTurnDesc: "Писать #turn-N при прокрутке вверх; очищается внизу",
+    smoothTitle: "Плавная прокрутка",
+    smoothDesc: "Анимировать близкие переходы в этом чате",
+    copyLink: "Скопировать ссылку",
+    copied: "Скопировано",
   },
 };
 
@@ -69,12 +94,29 @@ export function normalizeLocaleTag(raw: string | undefined | null): string {
   return base in DICTIONARIES ? base : "";
 }
 
+function getOptionalLocaleService(ctx: any): any {
+  if (!ctx) return undefined;
+  if (typeof ctx.get === "function") {
+    try {
+      return ctx.get("locale");
+    } catch {
+      return undefined;
+    }
+  }
+  try {
+    return ctx.locale;
+  } catch {
+    return undefined;
+  }
+}
+
 export function resolveActiveLocale(ctx: any): string {
   try {
+    const localeSvc = getOptionalLocaleService(ctx);
     const snap =
-      ctx?.locale && typeof ctx.locale.getSnapshot === "function"
-        ? ctx.locale.getSnapshot()
-        : ctx?.locale;
+      localeSvc && typeof localeSvc.getSnapshot === "function"
+        ? localeSvc.getSnapshot()
+        : localeSvc;
     const active = normalizeLocaleTag(snap?.active);
     if (active && active !== "en") return active;
     if (typeof navigator !== "undefined" && typeof navigator.language === "string") {
@@ -98,9 +140,10 @@ export function useDeeplinkLocale(React: any, ctx: any): (key: DeeplinkLocaleKey
   const [locale, setLocale] = React.useState(() => resolveActiveLocale(ctx));
   React.useEffect(() => {
     setLocale(resolveActiveLocale(ctx));
-    const sub = ctx?.locale?.subscribe;
+    const localeSvc = getOptionalLocaleService(ctx);
+    const sub = localeSvc?.subscribe;
     if (typeof sub !== "function") return undefined;
-    return sub.call(ctx.locale, () => {
+    return sub.call(localeSvc, () => {
       setLocale(resolveActiveLocale(ctx));
     });
   }, [ctx]);
